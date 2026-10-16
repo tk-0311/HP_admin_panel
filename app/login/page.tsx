@@ -5,7 +5,7 @@ export default async function Login({searchParams}:{searchParams:Promise<{error?
         <span className="eyebrow">PRIVATE WORKSPACE</span>
         <h1>Good to have<br />you <em>back.</em></h1>
         <p>Sign in with your approved Google account to enter the Humor Project admin dashboard.</p>
-        {error && <div className="login-message" role="status">{error === "forbidden" ? "Only approved admins can access this workspace." : "Sign-in failed. Please try again."}</div>}
+        {error && <div className="login-message" role="status">{error === "forbidden" ? "This Google account does not have admin access in the configured Supabase project." : "Google sign-in could not be completed. Check the admin callback URL and Supabase Auth logs, then try again."}</div>}
         <a className="google-button" href="/auth/google">
           <span className="google-g" aria-hidden="true">G</span>
           Continue with Google

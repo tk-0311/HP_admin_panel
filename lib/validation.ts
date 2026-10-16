@@ -22,4 +22,4 @@ export function mediaPayload(body: Record<string, unknown>, create: boolean) {
   if (!Object.keys(payload).length) throw new Error('No editable fields were provided.');
   return payload;
 }
-export function isAdmin(profile: {role?: unknown} | undefined) { return profile?.role === 'admin'; }
+export function isAdmin(profile: {role?: unknown} | null | undefined) { return profile?.role === 'admin'; }

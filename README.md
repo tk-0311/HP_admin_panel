@@ -6,7 +6,7 @@ The admin dashboard shares the Humor Project application's Supabase project and 
 
 1. Apply [`20261003000000_add_user_roles_and_admin_dashboard.sql`](../HumorProject_Hello_World/hello-world/supabase/migrations/20261003000000_add_user_roles_and_admin_dashboard.sql) to the same Supabase project used by `HumorProject_Hello_World/hello-world`. Existing app migrations should already be applied; do not rerun them.
 2. Enable Google as a Supabase Auth provider. Add the admin app's callback URL (`http://localhost:4300/auth/callback` for local development and the HTTPS URL in production) to Supabase Auth's allowed redirect URLs.
-3. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the admin app's server environment. The app also accepts `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Set `SUPABASE_CALLBACK_URL` when the app is not running at `http://localhost:4300`.
+3. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the admin app's server environment. The app also accepts `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. In production, set `SUPABASE_CALLBACK_URL` to the complete HTTPS URL, such as `https://hpadminpanel-theta.vercel.app/auth/callback`; do not omit the `https://` scheme.
 4. Set `NEXT_PUBLIC_ADMIN_PANEL_URL` in the main app's environment to the admin app's origin (for example, `http://localhost:4300`). Admins see a dashboard link in their account menu; regular users do not.
 5. Use **Node 22 LTS** (`nvm use` reads `.nvmrc`), then run `npm ci`. Run `npm run dev` for development, or `npm run build && npm start` for production. Both admin commands use port **4300**. Visit `http://localhost:4300`.
 
@@ -28,11 +28,11 @@ The admin can then sign in to the dashboard with Google using the promoted Supab
 
 ## Security and behavior
 
-- Supabase Auth uses Google OAuth with PKCE. The app keeps access/refresh tokens server-side, uses HttpOnly SameSite cookies, rotates expired tokens, and adds CSRF checks to mutations.
+- Supabase Auth uses Google OAuth with PKCE and Supabase SSR's chunked HttpOnly cookies for OAuth state and access/refresh tokens, so sign-in works across serverless instances. A proxy refreshes the Supabase session; server pages and API routes independently verify the user and admin role. Mutations use a separate HttpOnly CSRF cookie.
 - `profiles.role` defaults to `user`; authenticated clients can read their role but cannot update it. The migration exposes a database function that checks the current user's role, and admin dashboard functions independently check that role before returning private data or changing generations.
 - The admin dashboard can view up to 1,000 recent profiles, 500 recent generations, 500 recent votes, and activity analytics. It can create, edit, and delete captions stored in `public.ai_generations`. It does not expose individual vote identities to normal users or make private prompts public.
 - `/admin` authenticates before rendering; every `/api/*` handler re-checks the database role, including unknown routes and mutations. Media writes and logout require the session CSRF token and reject mismatched Origin headers. The app never uses a service-role key or client-side authorization bypass.
-- Opaque session IDs are the only authentication data in browser cookies; access/refresh tokens remain in process memory. Sessions last eight hours, OAuth attempts ten minutes. Restarting the process signs everyone out. Use a shared server-side session store before multi-instance/serverless deployment; this implementation is intended for a single long-running process.
+- OAuth state, PKCE verifiers, and Supabase sessions are persisted in secure, HttpOnly cookies rather than process memory, allowing the dashboard to run on serverless or multi-instance hosting.
 
 ## Validation
 
