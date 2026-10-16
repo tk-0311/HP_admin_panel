@@ -1,0 +1,165 @@
+'use client';
+import {useEffect,useState,type CSSProperties,type FormEvent,type ReactNode} from 'react';
+type Row=Record<string,any>;
+const labels:Record<string,string>={overview:'Overview',media:'Generations',people:'People',signals:'Community signals'};
+const initials=(name:string)=>String(name || '?').split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase();
+const date=(v:string)=>v && !Number.isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString('en',{month:'short',day:'numeric'}) : '—';
+function avatarStyle(url:unknown):CSSProperties {try{const parsed=new URL(String(url));if(parsed.protocol==='https:' && (parsed.hostname==='googleusercontent.com' || parsed.hostname.endsWith('.googleusercontent.com'))) return {backgroundImage:`url("${parsed.href.replace(/["\\]/g,'')}")`,backgroundSize:'cover'};}catch{}return {};}
+function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{children}</div>;}
+export default function Dashboard(){
+ const [view,setView]=useState('overview'),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
+ const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
+ async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign('/login?error=forbidden');throw new Error(body.error || 'Request failed.');}return body;}
+ async function refresh(){const data=await api('/api/dashboard');setMedia(data.media);setUsers(data.users);setRatings(data.ratings);setAnalytics(data.analytics);}
+ useEffect(()=>{const sync=()=>setView(labels[location.hash.slice(1)]?location.hash.slice(1):'overview');sync();window.addEventListener('hashchange',sync);api('/api/session').then(s=>{setProfile(s.profile);setCsrf(s.csrfToken);return refresh();}).catch(e=>setMessage(e.message));return ()=>window.removeEventListener('hashchange',sync);},[]);
+ useEffect(()=>{if(!message)return;const timer=setTimeout(()=>setMessage(''),6000);return ()=>clearTimeout(timer);},[message]);
+ useEffect(()=>{setFormError('');if(!editing)return;const previous=document.activeElement as HTMLElement|null;const first=document.querySelector<HTMLInputElement>('#media-form input');first?.focus();const key=(e:KeyboardEvent)=>{if(e.key==='Escape')setEditing(null);if(e.key==='Tab'){const nodes=Array.from(document.querySelectorAll<HTMLElement>('.media-modal button:not([disabled]),.media-modal input,.media-modal select,.media-modal textarea'));const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return ()=>{document.removeEventListener('keydown',key);previous?.focus();};},[editing]);
+ async function signOut(){try{await api('/api/logout',{method:'POST'});window.location.assign('/login');}catch(e){setMessage((e as Error).message);}}
+ async function save(e:FormEvent<HTMLFormElement>){e.preventDefault();if(saving)return;setSaving(true);setFormError('');try{const body=Object.fromEntries(new FormData(e.currentTarget));await api('/api/media'+(editing?.id?'/'+editing.id:''),{method:editing?.id?'PUT':'POST',body:JSON.stringify(body)});await refresh();setEditing(null);setMessage('Generation saved.');}catch(e){setFormError((e as Error).message);}finally{setSaving(false);}}
+ async function remove(item:Row){if(!confirm(`Delete “${item.title}”? This cannot be undone.`))return;try{await api('/api/media/'+item.id,{method:'DELETE'});await refresh();setMessage('Generation deleted.');}catch(e){setMessage((e as Error).message);}}
+ const matches=(row:Row,fields:string[],query:string)=>fields.some(k=>String(row[k] || '').toLowerCase().includes(query.toLowerCase().trim()));
+ const filteredMedia=media.filter(m=>(status==='All' || m.status===status)&&matches(m,['title','creator','prompt','model'],mediaSearch));
+ const filteredUsers=users.filter(u=>matches(u,['name','email','plan'],peopleSearch));const filteredRatings=ratings.filter(r=>matches(r,['user','media','value'],ratingsSearch));
+ const daily:Row[]=analytics.dailyCounts || [];const max=Math.max(1,...daily.map(d=>Number(d.count)||0));const chartPoints=daily.map((d,i)=>`${daily.length===1?350:i/(daily.length-1)*700},${175-(Number(d.count)||0)/max*165}`).join(' ');
+ const share=(style:string)=>{const formats=analytics.formats || {};const total=Number(analytics.mediaCount)||0;return total?Math.round((Number(formats[style])||0)/total*100):0;};
+
+return <div className="app-shell">
+    <aside className="sidebar">
+      <a className="brand" href="/admin"><span className="brand-mark">hp</span><span>humor project<span className="brand-light"> / admin</span></span></a>
+      <div className="workspace-label">WORKSPACE <span className="tiny-dot"></span></div>
+      <nav className="main-nav" aria-label="Main navigation">
+        <a className={'nav-item'+(view==='overview'?' active':'')} href="#overview" onClick={()=>setView('overview')}><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
+        <a className={'nav-item'+(view==='media'?' active':'')} href="#media" onClick={()=>setView('media')}><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
+        <a className={'nav-item'+(view==='people'?' active':'')} href="#people" onClick={()=>setView('people')}><span className="nav-icon">♧</span>People</a>
+        <a className={'nav-item'+(view==='signals'?' active':'')} href="#signals" onClick={()=>setView('signals')}><span className="nav-icon">↗</span>Community signals</a>
+      </nav>
+      <div className="sidebar-bottom">
+        <div className="sidebar-note"><span className="note-spark">✳</span><div><strong>A little more wonder.</strong><p>Good things are being made today.</p></div></div>
+        <div className="profile-menu">
+          <div className="profile-avatar" id="profile-avatar" style={avatarStyle(profile?.avatar)}>{initials(profile?.name || "Admin")}</div>
+          <div className="profile-copy"><strong id="profile-name">{profile?.name || "Admin"}</strong><span>Admin</span></div>
+          <button className="icon-button logout-button" id="logout-button" onClick={signOut} aria-label="Sign out" title="Sign out">↗</button>
+        </div>
+      </div>
+    </aside>
+
+    <main className="main-content">
+      <header className="topbar">
+        <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong id="crumb-current">{labels[view]}</strong></div>
+        <div className="topbar-right"><span className="live-indicator"><i></i> LIVE DATA</span><span className="topbar-date" id="today-date">{new Date().toLocaleDateString("en",{weekday:"long",month:"long",day:"numeric"})}</span><div className="tiny-avatar" id="top-avatar" style={avatarStyle(profile?.avatar)}>{initials(profile?.name || "Admin")}</div></div>
+      </header>
+      <section id="view-overview" className="view-panel" hidden={view !== 'overview'}>
+        <div className="page-heading">
+          <div><span className="eyebrow" id="overview-date">A LITTLE SIGNAL FROM YOUR COMMUNITY <span className="heading-spark">✳</span></span><h1>Good things are <em>happening.</em></h1><p className="heading-sub">A little signal from your creative community, over the last 7 days.</p></div>
+          <button className="button button-dark" onClick={()=>setEditing({})}><span>＋</span> New generation</button>
+        </div>
+        <div className="metric-grid">
+          <article className="metric-card metric-feature">
+            <div className="metric-top"><span>GENERATIONS MADE</span><span className="metric-icon">✳</span></div>
+            <div className="metric-main"><strong id="generation-total">{analytics.generationsThisWeek ?? '—'}</strong><span className="trend up">this week</span></div>
+            <div className="sparkline" aria-label="Daily generation activity">{daily.map((d,i)=><i key={i} style={{height:`${Math.max(2,Number(d.count)/max*100)}%`}} />)}</div>
+            <div className="metric-foot"><span>in the generations library</span><span>7 DAYS</span></div>
+          </article>
+          <article className="metric-card">
+            <div className="metric-top"><span>LIKE RATE</span><span className="metric-icon icon-heart">♡</span></div>
+            <div className="metric-main"><strong id="like-rate">{analytics.likeRate ?? '—'}<small>%</small></strong><span className="trend up">of votes</span></div>
+            <div className="metric-caption">of community votes are likes</div>
+            <div className="metric-foot"><span id="ratings-count">{analytics.ratingsCount ?? '—'}</span><span>ALL TIME</span></div>
+          </article>
+          <article className="metric-card">
+            <div className="metric-top"><span>PEOPLE CREATING</span><span className="metric-icon">♧</span></div>
+            <div className="metric-main"><strong id="active-creators">{analytics.activeCreators ?? '—'}</strong><span className="trend up" id="new-creators">{analytics.newCreatorsThisWeek ?? '—'}</span></div>
+            <div className="avatar-stack" aria-label="Recently active community members">{users.slice(0,4).map(u=><span key={u.id}>{initials(u.name)}</span>)}<b>+{Math.max(0,users.length-4)}</b></div>
+            <div className="metric-foot"><span>active profiles in this workspace</span><span>CREATORS</span></div>
+          </article>
+          <article className="metric-card">
+            <div className="metric-top"><span>COMMUNITY VOTES</span><span className="metric-icon">✳</span></div>
+            <div className="metric-main"><strong id="average-rating">{analytics.ratingsCount ?? '—'}</strong><span className="trend up">all time</span></div>
+            <div className="metric-caption">Likes and dislikes across captions</div>
+            <div className="metric-foot"><span id="rating-total">{analytics.ratingsCount ?? '—'}</span><span>ALL TIME</span></div>
+          </article>
+        </div>
+
+        <div className="overview-grid">
+          <article className="panel activity-panel">
+            <div className="panel-heading"><div><span className="eyebrow">THE CREATIVE PULSE</span><h2>Making, day by day</h2></div><span className="period-pill"><i></i> Last 7 days <span>⌄</span></span></div>
+            <div className="chart-summary"><strong id="chart-total">{analytics.generationsThisWeek ?? '—'}</strong><span>generations this week</span><span className="chart-compare">Activity by day</span></div>
+            <div className="chart-wrap">
+              <div className="y-labels">{[1,.8,.6,.4,.2].map(n=><span key={n}>{Math.round(max*n)}</span>)}</div>
+              <div className="activity-chart" aria-label="Generation chart for the last seven days">
+                <div className="chart-grid"><i></i><i></i><i></i><i></i><i></i></div>
+                <svg className="chart-line" viewBox="0 0 700 180" preserveAspectRatio="none" role="img" aria-label="Daily generations"><polyline points={chartPoints} fill="none" stroke="#53683d" strokeWidth="2.5"/></svg>
+                <div className="x-labels" id="activity-labels">{daily.map((d,index)=><span key={index}>{date(d.day || d.date)}</span>)}</div>
+              </div>
+            </div>
+          </article>
+          <article className="panel formats-panel">
+            <div className="panel-heading"><div><span className="eyebrow">WHAT'S IN THE MIX</span><h2>Humor styles</h2></div><button className="text-link" onClick={()=>setView('media')}>All work ↗</button></div>
+            <div className="format-content">
+              <div className="donut-wrap"><div className="donut" id="format-donut" style={{background:`conic-gradient(#53683d 0 ${share("dry")}%, #c4cfad ${share("dry")}% ${share("dry")+share("absurd")}%, #e9e9df ${share("dry")+share("absurd")}% 100%)`}}><div><strong id="format-total">{analytics.mediaCount ?? '—'}</strong><span>total captions</span></div></div></div>
+              <div className="format-legend">
+                <div><i className="legend-dot dot-image"></i><span>Dry</span><b id="image-share">{share('dry')}%</b></div>
+                <div><i className="legend-dot dot-video"></i><span>Absurd</span><b id="video-share">{share('absurd')}%</b></div>
+                <div><i className="legend-dot dot-other"></i><span>Wholesome</span><b id="other-share">{share('wholesome')}%</b></div>
+              </div>
+            </div>
+            <div className="format-footer"><span>✳</span> Every style finds its people.</div>
+          </article>
+        </div>
+
+        <div className="lower-grid">
+          <article className="panel recent-panel">
+            <div className="panel-heading"><div><span className="eyebrow">FRESH FROM THE STUDIO</span><h2>Recent generations</h2></div><button className="text-link" onClick={()=>setView('media')}>View all ↗</button></div>
+            <div id="recent-media" className="recent-list">{media.slice(0,4).map(item=><div className="recent-item" key={item.id}><Art item={item} small/><div className="recent-info"><strong>{item.title}</strong><span>by {item.creator} · {item.type}</span></div><div className="recent-meta">♡ {item.likes}<small>{date(item.createdAt)}</small></div></div>)}</div>
+          </article>
+          <article className="panel delight-panel">
+            <span className="delight-flower">✳</span><span className="eyebrow">A SMALL DELIGHT</span>
+            <blockquote>Someone made a whole world out of a <em>single prompt.</em></blockquote>
+            <div className="delight-attribution"><span className="delight-avatar">{initials(media[0]?.creator || "Studio")}</span><span><strong>{media[0]?.creator || "Your community"}</strong><small>{media[0]?.title || "A little more wonder."}</small></span><span className="delight-heart">♡ {media[0]?.likes || 0}</span></div>
+          </article>
+        </div>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
+      </section>
+
+      <section id="view-media" className="view-panel" hidden={view !== 'media'}>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">THE WORK, IN PROGRESS</span><h1>Generations <em>library.</em></h1><p className="heading-sub">The latest 500 captions from your community.</p></div><button className="button button-dark" onClick={()=>setEditing({})}><span>＋</span> New generation</button></div>
+        <div className="toolbar panel"><div className="search-box"><span>⌕</span><input id="media-search" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} type="search" placeholder="Find a caption…" aria-label="Search captions" /></div><div className="toolbar-right"><select id="media-status-filter" value={status} onChange={e=>setStatus(e.target.value)} aria-label="Filter by status"><option value="All">All captions</option><option>Published</option></select><span className="result-count" id="media-count">{filteredMedia.length} captions</span></div></div>
+        <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span>♡ {item.likes}　★ {Number(item.rating).toFixed(1)}</span></div></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
+      </section>
+
+      <section id="view-people" className="view-panel" hidden={view !== 'people'}>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">THE PEOPLE BEHIND THE PROMPTS</span><h1>A lovely bunch <em>of creators.</em></h1><p className="heading-sub">The latest 1,000 profiles in the Humor Project community.</p></div><div className="people-total"><strong id="people-total">{users.length}</strong><span>CREATORS</span></div></div>
+        <div className="people-summary"><div><span>ACTIVE CREATORS</span><strong id="people-active">—</strong><small>Active profiles in this workspace</small></div><div><span>NEW THIS WEEK</span><strong id="people-new">—</strong><small>People finding their way in</small></div><div><span>STUDIO MEMBERS</span><strong id="people-studio">—</strong><small>Profiles on the Studio plan</small></div><div><span>GENERATIONS</span><strong id="people-generations">—</strong><small>Works in the library</small></div></div>
+        <div className="panel table-panel"><div className="table-heading"><div><h2>Community directory</h2><p>Profile records · read-only</p></div><div className="search-box table-search"><span>⌕</span><input id="people-search" value={peopleSearch} onChange={e=>setPeopleSearch(e.target.value)} type="search" placeholder="Search people…" aria-label="Search people" /></div></div>
+          <div className="table-scroll"><table><thead><tr><th>CREATOR</th><th>PLAN</th><th>JOINED</th><th>GENERATIONS</th><th>COMMUNITY LOVE</th><th>STATUS</th><th>ACCESS</th></tr></thead><tbody id="people-rows">{filteredUsers.map((user,index)=>{const works=media.filter(m=>m.creatorId===user.id);return <tr key={user.id}><td><div className="person-cell"><span className={"person-avatar avatar-"+index%3}>{initials(user.name)}</span><span className="person-copy"><strong>{user.name}</strong><span>{user.email}</span></span></div></td><td><span className="plan-tag">{user.plan || "Free"}</span></td><td>{date(user.joinedAt)}</td><td>{works.length}</td><td>♡ {works.reduce((sum,m)=>sum+Number(m.likes),0)}</td><td><span className="table-status">{user.status || "Active"}</span></td><td><span className={"access-badge "+(user.role==='admin'?"":"user")}>{user.role==='admin'?"ADMIN":"USER"}</span></td></tr>})}</tbody></table></div>
+        </div>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PROFILE DATA IS READ-ONLY</span></footer>
+      </section>
+
+      <section id="view-signals" className="view-panel" hidden={view !== 'signals'}>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">THE COMMUNITY'S CREATIVE COMPASS</span><h1>Little signals, <em>big feelings.</em></h1><p className="heading-sub">Likes, dislikes, and ratings — the honest feedback that makes the work better.</p></div></div>
+        <div className="signal-summary"><article className="signal-card signal-love"><div className="signal-icon">♡</div><span>LOVE OUT IN THE WORLD</span><strong id="total-likes">{analytics.likes ?? '—'}</strong><small>Likes across all generations</small><div className="signal-strokes"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article><article className="signal-card"><div className="signal-icon">↘</div><span>GENTLE REDIRECTIONS</span><strong id="total-dislikes">{analytics.dislikes ?? '—'}</strong><small id="dislike-share">{Math.round(Number(analytics.dislikes || 0)/Math.max(1,Number(analytics.likes || 0)+Number(analytics.dislikes || 0))*100)}% of reactions</small><div className="signal-quiet">Every dislike is a chance to learn.</div></article><article className="signal-card"><div className="signal-icon">✳</div><span>THE COMMUNITY'S RATING</span><strong id="signal-rating">{analytics.averageRating ?? '—'}</strong><small id="signal-rating-count">{analytics.ratingsCount ?? '—'}</small><div className="rating-stars">★★★★★</div></article></div>
+        <div className="panel table-panel ratings-table-panel"><div className="table-heading"><div><span className="eyebrow">STRAIGHT FROM THE HEART</span><h2>Recent community signals</h2><p>Feedback records · read-only</p></div><div className="search-box table-search"><span>⌕</span><input id="ratings-search" value={ratingsSearch} onChange={e=>setRatingsSearch(e.target.value)} type="search" placeholder="Find a signal…" aria-label="Search signals" /></div></div>
+          <div className="table-scroll"><table><thead><tr><th>CREATOR</th><th>ON THIS CAPTION</th><th>SIGNAL</th><th>SCORE</th><th>WHEN</th></tr></thead><tbody id="rating-rows">{filteredRatings.map(r=><tr key={r.id}><td><div className="person-cell"><span className="person-avatar">{initials(r.user)}</span><span className="person-copy"><strong>{r.user}</strong><span>Community member</span></span></div></td><td>{r.media}</td><td><span className={"rating-signal "+(r.value===1?"like":"dislike")}>{r.value===1?"Like":"Dislike"}</span></td><td>{r.score ?? "—"}</td><td>{date(r.createdAt)}</td></tr>)}</tbody></table></div>
+        </div>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>LATEST 500 COMMUNITY SIGNALS · READ-ONLY</span></footer>
+      </section>
+    </main>
+
+    <div className="modal-backdrop" id="media-modal-backdrop" hidden={!editing}>
+      <section className="media-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <button className="icon-button modal-close" id="modal-close" onClick={()=>setEditing(null)} aria-label="Close dialog">×</button>
+        <span className="eyebrow" id="modal-eyebrow">CAPTION LIBRARY</span><h2 id="modal-title">{editing?.id ? "Edit caption" : "A new caption."}</h2><p className="modal-description">Add a caption, its context, and the creator.</p>
+        <form id="media-form" key={editing?.id || "new"} onSubmit={save}>
+          <label>Caption<input name="title" defaultValue={editing?.title || ""} required maxLength={280} placeholder="Write a caption" /></label>
+          <label>Creator<select name="creatorId" defaultValue={editing?.creatorId || ""} required id="creator-select"><option value="">Choose a creator</option>{users.map(u=><option value={u.id} key={u.id}>{u.name}</option>)}</select></label>
+          <label>Situation<textarea name="prompt" defaultValue={editing?.prompt || ""} required minLength={1} maxLength={500} rows={3} placeholder="What is happening in this caption?"></textarea></label>
+          <div className="form-row"><label>Humor style<select name="type" defaultValue={editing?.type || "dry"}><option value="dry">Dry</option><option value="absurd">Absurd</option><option value="wholesome">Wholesome</option></select></label><label>Model<input name="model" defaultValue={editing?.model || "Admin dashboard"} required maxLength={100} /></label></div>
+          <div className="form-actions"><button type="button" className="button button-quiet" id="modal-cancel" onClick={()=>setEditing(null)}>Cancel</button><button type="submit" className="button button-dark" id="modal-submit" disabled={saving}>{saving ? "Saving…" : editing?.id ? "Save changes" : "Add caption ↗"}</button></div>
+          <p className="form-error" id="form-error" role="alert" hidden={!formError}>{formError}</p>
+        </form>
+      </section>
+    </div>
+    <div className={"toast"+(message?" visible":"")} id="toast" role="status" aria-live="polite">{message}</div>
+    </div>;}
