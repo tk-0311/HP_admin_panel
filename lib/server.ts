@@ -114,12 +114,13 @@ export async function beginLogin(request: Request) {
 
 export async function completeLogin(url: URL) {
   const code = url.searchParams.get("code");
-  if (!code || url.searchParams.has("error")) {
+  const flowId = url.searchParams.get("sb_flow_id");
+  if (!code || !flowId || url.searchParams.has("error")) {
     throw new HttpError(400, "OAuth callback did not contain a valid authorization code.");
   }
 
   const client = await createClient();
-  const { error: exchangeError } = await client.auth.exchangeCodeForSession(code);
+  const { error: exchangeError } = await client.auth.exchangeCodeForSession(code, { flowId });
   if (exchangeError) {
     console.error("Admin OAuth code exchange failed:", exchangeError.message);
     throw new HttpError(401, "Could not exchange the Google sign-in code.");

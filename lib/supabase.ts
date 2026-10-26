@@ -12,6 +12,10 @@ export async function createClient() {
   const cookieStore = await cookies();
 
   return createServerClient(url, key, {
+    auth: {
+      flowType: "pkce",
+      experimental: { appendPkceFlowIdToRedirects: true },
+    },
     cookies: {
       getAll() {
         return cookieStore.getAll();

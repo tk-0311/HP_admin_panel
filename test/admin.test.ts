@@ -26,13 +26,13 @@ test('strict role authorization and caption validation',()=>{
 });
 
 test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async()=>{
- let role:unknown='admin';let verifier='';let mutations=0;
+ let role:unknown='admin';let mutations=0;const verifiers=new Map<string,string>();
  const id='11111111-1111-4111-8111-111111111111';
  let media:any[]=[{id,title:'First caption',creatorId:id,type:'dry',model:'Gemini',prompt:'A longer situation',createdAt:new Date().toISOString(),likes:0,dislikes:0,rating:0,status:'Published',creator:'Admin'}];
  const mock=createServer(async(req,res)=>{
   let text='';for await(const part of req)text+=part;const path=new URL(req.url!,'http://localhost');const body=text&&req.headers['content-type']?.includes('application/json')?JSON.parse(text):{};res.setHeader('Content-Type','application/json');
   let data:unknown={};
-  if(path.pathname==='/auth/v1/token'){verifier=body.code_verifier;data={access_token:'access',refresh_token:'refresh',expires_in:3600,token_type:'bearer',user:{id,email:'admin@example.com',identities:[{provider:'google'}]}};}
+  if(path.pathname==='/auth/v1/token'){verifiers.set(body.auth_code,body.code_verifier);data={access_token:'access',refresh_token:'refresh',expires_in:3600,token_type:'bearer',user:{id,email:'admin@example.com',identities:[{provider:'google'}]}};}
   else if(path.pathname==='/auth/v1/user')data={id,email:'admin@example.com',identities:[{provider:'google'}]};
   else if(path.pathname==='/auth/v1/logout')data={};
   else if(path.pathname==='/rest/v1/profiles')data=[{user_id:id,username:'Admin',role,created_at:new Date().toISOString()}];
@@ -74,21 +74,36 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/admin')).status,307);
   assert.equal((await request('/api/unknown')).status,401);
   assert.match((await request('/auth/callback?code=bad')).headers.get('location')!,/error=oauth/);
-  async function signIn(){
+  async function startSignIn(){
    const start=await request('/auth/google');
    const destination=start.headers.get('location')!;
    assert.equal(start.status,307,`OAuth start failed: ${destination}`);
    const location=new URL(destination);
    assert.equal(location.searchParams.get('provider'),'google',`OAuth redirected to ${location.href}`);
-   assert.equal(location.searchParams.get('redirect_to'),callbackUrl);
+   const redirectTo=new URL(location.searchParams.get('redirect_to')!);
+   assert.equal(redirectTo.origin+redirectTo.pathname,callbackUrl);
+   const flowId=redirectTo.searchParams.get('sb_flow_id');
+   assert.ok(flowId);
    assert.equal(location.searchParams.get('code_challenge_method'),'s256');
    assert.ok([...jar.keys()].some(name=>name.includes('code-verifier')));
-   const callback=await request('/auth/callback?code=approved');
-   return {callback,challenge:location.searchParams.get('code_challenge')};
+   return {flowId,challenge:location.searchParams.get('code_challenge')!};
   }
-  const {callback,challenge}=await signIn();
+  async function completeSignIn(flow:{flowId:string,challenge:string},code:string){
+   const callback=await request(`/auth/callback?code=${code}&sb_flow_id=${encodeURIComponent(flow.flowId)}`);
+   return {callback,challenge:flow.challenge,code};
+  }
+  async function signIn(){
+   return completeSignIn(await startSignIn(),`approved-${verifiers.size+1}`);
+  }
+  const firstFlow=await startSignIn();
+  const secondFlow=await startSignIn();
+  assert.notEqual(firstFlow.flowId,secondFlow.flowId);
+  const {callback,challenge,code}=await completeSignIn(firstFlow,'approved-first');
   assert.equal(callback.status,307);assert.match(callback.headers.get('location')!,/\/admin$/);
-  const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(verifier).digest('base64url'),challenge);
+  const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(verifiers.get(code)!).digest('base64url'),challenge);
+  const secondCallback=await completeSignIn(secondFlow,'approved-second');
+  assert.equal(secondCallback.callback.status,307);assert.match(secondCallback.callback.headers.get('location')!,/\/admin$/);
+  assert.equal(createHash('sha256').update(verifiers.get(secondCallback.code)!).digest('base64url'),secondCallback.challenge);
   assert.ok([...jar.keys()].some(name=>name.includes('auth-token')));
   assert.ok(jar.has('studio_admin_csrf'));
   assert.equal((await request('/admin')).status,200);
