@@ -1,19 +1,21 @@
 'use client';
 import {useEffect,useState,type CSSProperties,type FormEvent,type ReactNode} from 'react';
+import CreateCaptionForm from './CreateCaptionForm';
 type Row=Record<string,any>;
-const labels:Record<string,string>={overview:'Overview',media:'Generations',people:'People',signals:'Community signals'};
+const labels:Record<string,string>={overview:'Overview',media:'Generations',people:'People',signals:'Community signals',operations:'Operations'};
 const initials=(name:string)=>String(name || '?').split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase();
 const date=(v:string)=>v && !Number.isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString('en',{month:'short',day:'numeric'}) : '—';
 function avatarStyle(url:unknown):CSSProperties {try{const parsed=new URL(String(url));if(parsed.protocol==='https:' && (parsed.hostname==='googleusercontent.com' || parsed.hostname.endsWith('.googleusercontent.com'))) return {backgroundImage:`url("${parsed.href.replace(/["\\]/g,'')}")`,backgroundSize:'cover'};}catch{}return {};}
-function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{children}</div>;}
+function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+(item.imageUrl?' photo-art':'')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{item.imageUrl&&<img src={item.imageUrl} alt={`Photo for ${item.title}`} loading="lazy"/>}{children}</div>;}
 export default function Dashboard(){
- const [view,setView]=useState('overview'),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
+ const [view,setView]=useState('overview'),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
  const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
  async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign('/login?error=forbidden');throw new Error(body.error || 'Request failed.');}return body;}
  async function refresh(){const data=await api('/api/dashboard');setMedia(data.media);setUsers(data.users);setRatings(data.ratings);setAnalytics(data.analytics);}
- useEffect(()=>{const sync=()=>setView(labels[location.hash.slice(1)]?location.hash.slice(1):'overview');sync();window.addEventListener('hashchange',sync);api('/api/session').then(s=>{setProfile(s.profile);setCsrf(s.csrfToken);return refresh();}).catch(e=>setMessage(e.message));return ()=>window.removeEventListener('hashchange',sync);},[]);
+ async function refreshOperations(window=operationsWindow){try{const data=await api(`/api/operations?window=${window}`);setOperations(data);setOperationsError('');}catch(e){setOperationsError((e as Error).message);}}
+ useEffect(()=>{const sync=()=>setView(labels[location.hash.slice(1)]?location.hash.slice(1):'overview');sync();window.addEventListener('hashchange',sync);api('/api/session').then(s=>{setProfile(s.profile);setCsrf(s.csrfToken);return refresh();}).then(()=>refreshOperations()).catch(e=>setMessage(e.message));return ()=>window.removeEventListener('hashchange',sync);},[]);
  useEffect(()=>{if(!message)return;const timer=setTimeout(()=>setMessage(''),6000);return ()=>clearTimeout(timer);},[message]);
- useEffect(()=>{setFormError('');if(!editing)return;const previous=document.activeElement as HTMLElement|null;const first=document.querySelector<HTMLInputElement>('#media-form input');first?.focus();const key=(e:KeyboardEvent)=>{if(e.key==='Escape')setEditing(null);if(e.key==='Tab'){const nodes=Array.from(document.querySelectorAll<HTMLElement>('.media-modal button:not([disabled]),.media-modal input,.media-modal select,.media-modal textarea'));const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return ()=>{document.removeEventListener('keydown',key);previous?.focus();};},[editing]);
+ useEffect(()=>{setFormError('');if(!editing)return;const previous=document.activeElement as HTMLElement|null;const first=document.querySelector<HTMLInputElement>('.media-modal input');first?.focus();const key=(e:KeyboardEvent)=>{if(e.key==='Escape')setEditing(null);if(e.key==='Tab'){const nodes=Array.from(document.querySelectorAll<HTMLElement>('.media-modal button:not([disabled]),.media-modal input,.media-modal select,.media-modal textarea'));const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return ()=>{document.removeEventListener('keydown',key);previous?.focus();};},[editing]);
  async function signOut(){try{await api('/api/logout',{method:'POST'});window.location.assign('/login');}catch(e){setMessage((e as Error).message);}}
  async function save(e:FormEvent<HTMLFormElement>){e.preventDefault();if(saving)return;setSaving(true);setFormError('');try{const body=Object.fromEntries(new FormData(e.currentTarget));await api('/api/media'+(editing?.id?'/'+editing.id:''),{method:editing?.id?'PUT':'POST',body:JSON.stringify(body)});await refresh();setEditing(null);setMessage('Generation saved.');}catch(e){setFormError((e as Error).message);}finally{setSaving(false);}}
  async function remove(item:Row){if(!confirm(`Delete “${item.title}”? This cannot be undone.`))return;try{await api('/api/media/'+item.id,{method:'DELETE'});await refresh();setMessage('Generation deleted.');}catch(e){setMessage((e as Error).message);}}
@@ -32,6 +34,7 @@ return <div className="app-shell">
         <a className={'nav-item'+(view==='media'?' active':'')} href="#media" onClick={()=>setView('media')}><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
         <a className={'nav-item'+(view==='people'?' active':'')} href="#people" onClick={()=>setView('people')}><span className="nav-icon">♧</span>People</a>
         <a className={'nav-item'+(view==='signals'?' active':'')} href="#signals" onClick={()=>setView('signals')}><span className="nav-icon">↗</span>Community signals</a>
+        <a className={'nav-item'+(view==='operations'?' active':'')} href="#operations" onClick={()=>setView('operations')}><span className="nav-icon">⌁</span>Operations</a>
       </nav>
       <div className="sidebar-bottom">
         <div className="sidebar-note"><span className="note-spark">✳</span><div><strong>A little more wonder.</strong><p>Good things are being made today.</p></div></div>
@@ -75,7 +78,7 @@ return <div className="app-shell">
           <article className="metric-card">
             <div className="metric-top"><span>COMMUNITY VOTES</span><span className="metric-icon">✳</span></div>
             <div className="metric-main"><strong id="average-rating">{analytics.ratingsCount ?? '—'}</strong><span className="trend up">all time</span></div>
-            <div className="metric-caption">Likes and dislikes across captions</div>
+            <div className="metric-caption">Separate totals</div>
             <div className="metric-foot"><span id="rating-total">{analytics.ratingsCount ?? '—'}</span><span>ALL TIME</span></div>
           </article>
         </div>
@@ -110,12 +113,12 @@ return <div className="app-shell">
         <div className="lower-grid">
           <article className="panel recent-panel">
             <div className="panel-heading"><div><span className="eyebrow">FRESH FROM THE STUDIO</span><h2>Recent generations</h2></div><button className="text-link" onClick={()=>setView('media')}>View all ↗</button></div>
-            <div id="recent-media" className="recent-list">{media.slice(0,4).map(item=><div className="recent-item" key={item.id}><Art item={item} small/><div className="recent-info"><strong>{item.title}</strong><span>by {item.creator} · {item.type}</span></div><div className="recent-meta">♡ {item.likes}<small>{date(item.createdAt)}</small></div></div>)}</div>
+            <div id="recent-media" className="recent-list">{media.slice(0,4).map(item=><div className="recent-item" key={item.id}><Art item={item} small/><div className="recent-info"><strong>{item.title}</strong><span>by {item.creator} · {item.type}</span></div><div className="recent-meta"><span>↑ {item.likes} · ↓ {item.dislikes}</span><small>{date(item.createdAt)}</small></div></div>)}</div>
           </article>
           <article className="panel delight-panel">
             <span className="delight-flower">✳</span><span className="eyebrow">A SMALL DELIGHT</span>
             <blockquote>Someone made a whole world out of a <em>single prompt.</em></blockquote>
-            <div className="delight-attribution"><span className="delight-avatar">{initials(media[0]?.creator || "Studio")}</span><span><strong>{media[0]?.creator || "Your community"}</strong><small>{media[0]?.title || "A little more wonder."}</small></span><span className="delight-heart">♡ {media[0]?.likes || 0}</span></div>
+            <div className="delight-attribution"><span className="delight-avatar">{initials(media[0]?.creator || "Studio")}</span><span><strong>{media[0]?.creator || "Your community"}</strong><small>{media[0]?.title || "A little more wonder."}</small></span><span className="delight-heart">↑ {media[0]?.likes || 0} · ↓ {media[0]?.dislikes || 0}</span></div>
           </article>
         </div>
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
@@ -124,7 +127,7 @@ return <div className="app-shell">
       <section id="view-media" className="view-panel" hidden={view !== 'media'}>
         <div className="page-heading compact-heading"><div><span className="eyebrow">THE WORK, IN PROGRESS</span><h1>Generations <em>library.</em></h1><p className="heading-sub">The latest 500 captions from your community.</p></div><button className="button button-dark" onClick={()=>setEditing({})}><span>＋</span> New generation</button></div>
         <div className="toolbar panel"><div className="search-box"><span>⌕</span><input id="media-search" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} type="search" placeholder="Find a caption…" aria-label="Search captions" /></div><div className="toolbar-right"><select id="media-status-filter" value={status} onChange={e=>setStatus(e.target.value)} aria-label="Filter by status"><option value="All">All captions</option><option>Published</option></select><span className="result-count" id="media-count">{filteredMedia.length} captions</span></div></div>
-        <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span>♡ {item.likes}　★ {Number(item.rating).toFixed(1)}</span></div></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
+        <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span className="media-vote-totals"><span>↑ {item.likes} likes</span><span>↓ {item.dislikes} dislikes</span><span>★ {Number(item.rating).toFixed(1)}</span></span></div></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
       </section>
 
@@ -145,20 +148,43 @@ return <div className="app-shell">
         </div>
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>LATEST 500 COMMUNITY SIGNALS · READ-ONLY</span></footer>
       </section>
+
+      <section id="view-operations" className="view-panel" hidden={view !== 'operations'}>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">APPLICATION HEALTH</span><h1>Operations <em>at a glance.</em></h1><p className="heading-sub">Authenticated app activity and AI generation performance. Request details and user data are never stored.</p></div><label className="operations-window">Time window<select value={operationsWindow} onChange={event=>{setOperationsWindow(event.target.value);refreshOperations(event.target.value);}}><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select></label></div>
+        {operationsError ? <div className="panel operations-notice" role="status"><strong>Metrics unavailable.</strong><p>{operationsError} Apply the operations telemetry SQL migration and deploy the Humor Project instrumentation.</p></div> : <>
+          <div className="signal-summary operations-summary">
+            <article className="signal-card"><span>REQUESTS</span><strong>{operations?.totals?.requests ?? '—'}</strong><small>Tracked authenticated requests</small></article>
+            <article className="signal-card"><span>ERROR RATE</span><strong>{operations?.totals?.errorRate ?? '—'}<small>%</small></strong><small>{operations?.totals?.failures ?? '—'} failed requests</small></article>
+            <article className="signal-card"><span>LATENCY P50 / P95 / P99</span><strong className="latency-summary">{operations ? `${Math.round(operations.totals.p50Ms)} / ${Math.round(operations.totals.p95Ms)} / ${Math.round(operations.totals.p99Ms)} ms` : '—'}</strong><small>Across tracked routes</small></article>
+          </div>
+          <div className="operations-grid">
+            <article className="panel table-panel operations-panel"><div className="table-heading"><div><span className="eyebrow">TRAFFIC AND LATENCY</span><h2>Requests by route</h2></div></div><div className="table-scroll"><table><thead><tr><th>ROUTE</th><th>METHOD</th><th>REQUESTS</th><th>ERROR RATE</th><th>P50</th><th>P95</th><th>P99</th></tr></thead><tbody>{(operations?.routes || []).map((route:Row)=><tr key={`${route.route}-${route.method}`}><td>{route.route}</td><td>{route.method}</td><td>{route.requests}</td><td>{route.error_rate}%</td><td>{Math.round(route.p50_ms)} ms</td><td>{Math.round(route.p95_ms)} ms</td><td>{Math.round(route.p99_ms)} ms</td></tr>)}</tbody></table>{!operations?.routes?.length&&<p className="operations-empty">No request telemetry in this window yet.</p>}</div></article>
+            <article className="panel table-panel operations-panel"><div className="table-heading"><div><span className="eyebrow">MODEL PERFORMANCE</span><h2>AI caption generation</h2></div></div><div className="table-scroll"><table><thead><tr><th>MODEL</th><th>REQUESTS</th><th>SUCCESS</th><th>FAILURE</th><th>P50</th><th>P95</th><th>P99</th></tr></thead><tbody>{(operations?.generations || []).map((generation:Row)=><tr key={generation.model || 'not recorded'}><td>{generation.model || 'Unknown'}</td><td>{generation.requests}</td><td>{generation.successes}</td><td>{generation.failures} ({generation.failure_rate}%)</td><td>{Math.round(generation.p50_ms)} ms</td><td>{Math.round(generation.p95_ms)} ms</td><td>{Math.round(generation.p99_ms)} ms</td></tr>)}</tbody></table>{!operations?.generations?.length&&<p className="operations-empty">No generation telemetry in this window yet.</p>}</div></article>
+            <article className="panel table-panel operations-panel"><div className="table-heading"><div><span className="eyebrow">FAILURE BREAKDOWN</span><h2>Common errors</h2></div></div><div className="table-scroll"><table><thead><tr><th>CATEGORY</th><th>PROVIDER STATUS</th><th>OCCURRENCES</th></tr></thead><tbody>{(operations?.errors || []).map((error:Row,index:number)=><tr key={`${error.category}-${error.provider_status}-${index}`}><td>{error.category}</td><td>{error.provider_status ?? '—'}</td><td>{error.occurrences}</td></tr>)}</tbody></table>{!operations?.errors?.length&&<p className="operations-empty">No failures recorded in this window.</p>}</div></article>
+          </div>
+          <p className="operations-footnote">Metrics include only authenticated operations instrumented in the Humor Project. Percentiles use recorded operation durations; no request bodies, prompts, captions, images, auth tokens, or user identifiers are collected.</p>
+        </>}
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>OPERATIONS · AGGREGATED METRICS</span></footer>
+      </section>
     </main>
 
     <div className="modal-backdrop" id="media-modal-backdrop" hidden={!editing}>
       <section className="media-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <button className="icon-button modal-close" id="modal-close" onClick={()=>setEditing(null)} aria-label="Close dialog">×</button>
-        <span className="eyebrow" id="modal-eyebrow">CAPTION LIBRARY</span><h2 id="modal-title">{editing?.id ? "Edit caption" : "A new caption."}</h2><p className="modal-description">Add a caption, its context, and the creator.</p>
-        <form id="media-form" key={editing?.id || "new"} onSubmit={save}>
+        <span className="eyebrow" id="modal-eyebrow">{editing?.id ? "CAPTION LIBRARY" : "AI CAPTION STUDIO"}</span><h2 id="modal-title">{editing?.id ? "Edit caption" : "A new caption."}</h2><p className="modal-description">{editing?.id ? "Edit this caption, its context, and creator." : "Choose a photo and let Gemini draft captions grounded in the image."}</p>
+        {editing && !editing.id ? <CreateCaptionForm
+          csrf={csrf}
+          users={users.map(user=>({id:user.id,name:user.name}))}
+          onCancel={()=>setEditing(null)}
+          onSaved={async()=>{setEditing(null);setMessage('Caption published.');try{await refresh();}catch{setMessage('Caption published, but the dashboard could not refresh. Reload to see it.');}}}
+        /> : <form id="media-form" key={editing?.id || "new"} onSubmit={save}>
           <label>Caption<input name="title" defaultValue={editing?.title || ""} required maxLength={280} placeholder="Write a caption" /></label>
           <label>Creator<select name="creatorId" defaultValue={editing?.creatorId || ""} required id="creator-select"><option value="">Choose a creator</option>{users.map(u=><option value={u.id} key={u.id}>{u.name}</option>)}</select></label>
           <label>Situation<textarea name="prompt" defaultValue={editing?.prompt || ""} required minLength={1} maxLength={500} rows={3} placeholder="What is happening in this caption?"></textarea></label>
           <div className="form-row"><label>Humor style<select name="type" defaultValue={editing?.type || "dry"}><option value="dry">Dry</option><option value="absurd">Absurd</option><option value="wholesome">Wholesome</option></select></label><label>Model<input name="model" defaultValue={editing?.model || "Admin dashboard"} required maxLength={100} /></label></div>
           <div className="form-actions"><button type="button" className="button button-quiet" id="modal-cancel" onClick={()=>setEditing(null)}>Cancel</button><button type="submit" className="button button-dark" id="modal-submit" disabled={saving}>{saving ? "Saving…" : editing?.id ? "Save changes" : "Add caption ↗"}</button></div>
           <p className="form-error" id="form-error" role="alert" hidden={!formError}>{formError}</p>
-        </form>
+        </form>}
       </section>
     </div>
     <div className={"toast"+(message?" visible":"")} id="toast" role="status" aria-live="polite">{message}</div>
