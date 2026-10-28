@@ -3,6 +3,8 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { failureLocation } from '../../lib/operations-diagnostics';
 import { imageFileError } from '../../lib/caption-generation';
+import SavedImagePicker from './SavedImagePicker';
+import type { SavedImage } from '../../lib/saved-images';
 import { CAPTION_STYLE_ORDER, CAPTION_STYLE_LABELS, captionChoicesForStyle, captionStyleAt, captionStyleForKey, validateAllCaptionOptions, type CaptionStyle } from '../../lib/caption-choices';
 
 type Creator = { id: string; name: string };
@@ -20,6 +22,7 @@ export default function CreateCaptionForm({
   onSaved: () => void;
 }) {
   const [image, setImage] = useState<File | null>(null);
+  const [savedImage, setSavedImage] = useState<SavedImage | null>(null), [showSaved, setShowSaved] = useState(false);
   const [preview, setPreview] = useState('');
   const [activeStyle, setActiveStyle] = useState<CaptionStyle>('dry');
   const [options, setOptions] = useState<GeneratedOptions | null>(null);
@@ -32,7 +35,7 @@ export default function CreateCaptionForm({
   const tabs = useRef<Partial<Record<CaptionStyle, HTMLButtonElement | null>>>({});
 
   useEffect(() => () => {
-    if (preview) URL.revokeObjectURL(preview);
+    if (preview.startsWith('blob:')) URL.revokeObjectURL(preview);
   }, [preview]);
 
   function clearOptions() {
@@ -44,6 +47,7 @@ export default function CreateCaptionForm({
 
   function chooseImage(event: ChangeEvent<HTMLInputElement>) {
     clearOptions();
+    setSavedImage(null);
     const file = event.target.files?.[0];
     if (!file) {
       setImage(null);
@@ -63,11 +67,11 @@ export default function CreateCaptionForm({
   }
 
   async function generate() {
-    if (!image || busy) return;
+    if ((!image && !savedImage) || busy) return;
     setBusy(true);
     clearOptions();
     const form = new FormData();
-    form.set('image', image);
+    if (image) form.set('image', image); else if (savedImage) form.set('savedImageId', savedImage.id);
     try {
       const response = await fetch('/api/captions', {
         method: 'POST',
@@ -88,11 +92,11 @@ export default function CreateCaptionForm({
   }
 
   async function save() {
-    if (!image || !options || selected === null || !creatorId || busy) return;
+    if ((!image && !savedImage) || !options || selected === null || !creatorId || busy) return;
     setBusy(true);
     setError('');
     const form = new FormData();
-    form.set('image', image);
+    if (image) form.set('image', image); else if (savedImage) form.set('savedImageId', savedImage.id);
     form.set('title', options.captions[selected]);
     form.set('creatorId', creatorId);
     form.set('type', captionStyleAt(selected)!);
@@ -116,18 +120,21 @@ export default function CreateCaptionForm({
   return <div id="create-caption-form" className="caption-create-form">
     <label>Photo<input ref={input} type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={chooseImage} aria-describedby="caption-image-help" /></label>
     <p id="caption-image-help" className="caption-form-help">JPEG, PNG, or WebP · up to 3 MB. AI will suggest captions based on the photo.</p>
+    <button type="button" className="button button-quiet" disabled={busy} aria-expanded={showSaved} onClick={() => setShowSaved(value => !value)}>{showSaved ? 'Hide saved images' : 'Use an existing image'}</button>
+    {showSaved && <SavedImagePicker selectedId={savedImage?.id} disabled={busy} onSelect={selectedImage => { clearOptions(); setSavedImage(selectedImage); setImage(null); setPreview(selectedImage.previewUrl); setShowSaved(false); if (input.current) input.current.value = ''; }} />}
     {preview && <div className="caption-image-preview">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={preview} alt="Selected photo for caption generation" onError={() => setError('This photo could not be opened. Choose another file.')} />
       <button type="button" className="button button-quiet" disabled={busy} onClick={() => {
         setImage(null);
+        setSavedImage(null);
         setPreview('');
         clearOptions();
         if (input.current) input.current.value = '';
       }}>Remove photo</button>
     </div>}
     <p className="caption-form-help">Get three dry, three wholesome, and three absurd captions. Browse one style at a time.</p>
-    <button type="button" className="button button-dark" disabled={busy || !image} onClick={generate}>
+    <button type="button" className="button button-dark" disabled={busy || (!image && !savedImage)} onClick={generate}>
       {busy && !options ? 'Finding your flavor of funny…' : options ? 'Generate new captions' : 'Generate caption options'}
     </button>
     {options && <section className="caption-option-list" aria-labelledby="caption-option-title">

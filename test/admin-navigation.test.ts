@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import { RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
 
 test('the responses route resolves correctly on direct load and reload without a fragment', () => {
+  assert.equal(adminView('/admin/images', '#overview'), 'images');
+  assert.equal(adminView('/admin/images/', ''), 'images');
+  assert.equal(adminDestination('/admin#images'), '/admin/images');
+  assert.equal(adminDestination('/admin/images'), '/admin/images');
   assert.equal(adminView('/admin/signup-domains', ''), 'signup-domains');
   assert.equal(adminDestination('/admin#signup-domains'), '/admin/signup-domains');
   assert.equal(adminDestination('/admin/signup-domains'), '/admin/signup-domains');

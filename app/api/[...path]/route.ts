@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { uploadUniqueImage } from '../../../lib/image-deduplication';
+import { ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
+import { imageLibraryResponse } from '../../../lib/image-library-server';
 import { captionImageResponse, captionImageUrl } from '../../../lib/caption-image';
 import { NextResponse } from 'next/server';
 import { requireAdmin, checkCsrf, normalizeProfile, HttpError, logout } from '../../../lib/server';
@@ -7,12 +10,8 @@ import { signupDomainPayload, signupPolicyPayload } from '../../../lib/signup-do
 import { signupEmailPayload } from '../../../lib/signup-emails';
 import {
   CAPTION_IMAGE_BUCKET,
-  imageExtension,
-  imageFileError,
-  matchesImageSignature,
   MAX_IMAGE_BYTES,
   parseHumorStyle,
-  type ImageType,
 } from '../../../lib/caption-generation';
 import { parseCaptionPromptChain } from '../../../lib/prompt-chain';
 import { apiKeyPayload, modelPayload, publicModel } from '../../../lib/ai-models';
@@ -26,6 +25,12 @@ async function handle(request:Request) {
  try {
  const {client,profile,csrf}=await requireAdmin(); const path=new URL(request.url).pathname, method=request.method;
  const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
+ if((path==='/api/saved-images' || path.startsWith('/api/saved-images/')) && method==='GET') return await savedImagesResponse(request,client,profile.user_id,['caption-images','profile-photos','profile pictures']);
+ if(path==='/api/images' || path.startsWith('/api/images/')) {
+  if(!['GET','POST','PUT','DELETE'].includes(method)) throw new HttpError(405,'Method not allowed.');
+  if(method!=='GET') await checkCsrf(request,csrf);
+  return await imageLibraryResponse(request,client,profile.user_id);
+ }
  const recordTelemetry=async(event:{route:string;method:'POST';success:boolean;httpStatus:number;durationMs:number;errorCategory?:string;providerStatus?:number;model?:string;chainContext?:ChainFailureContext})=>{
   try{
    const {error}=await client.rpc('record_app_telemetry_v3',{
@@ -280,17 +285,14 @@ async function handle(request:Request) {
   let telemetryCategory='validation';
   let telemetryModel:string|undefined;
   let telemetryProviderStatus:number|undefined;
-  return withTelemetry('caption.generate',async()=>{
+  return await withTelemetry('caption.generate',async()=>{
   const length=Number(request.headers.get('content-length') || 0);
   if(length>MAX_IMAGE_BYTES+8192) return json({error:'Choose an image smaller than 3 MB.'},413);
   let form:FormData;
   try {form=await request.formData();}catch{return json({error:'Caption request must be multipart form data.'},400);}
-  const image=form.get('image');
-  if(!(image instanceof File) || !image.size) return json({error:'Choose a photo first.'},400);
-  const issue=imageFileError(image.size,image.type);
-  if(issue) return json({error:issue},400);
-  const imageBytes=Buffer.from(await image.arrayBuffer());
-  if(!matchesImageSignature(imageBytes,image.type)) return json({error:'This file does not match its image format. Choose another photo.'},400);
+  let photo;
+  try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
+  const imageBytes=Buffer.from(photo.bytes);
   telemetryContext={surface:'admin_panel',phase:'chain_configuration'};telemetryCategory='chain_configuration_error';
   let catalog;
   try { catalog=await loadModelCatalog(client); } catch(error) { throw new HttpError(503,(error as Error).message); }
@@ -298,7 +300,7 @@ async function handle(request:Request) {
   const promptChain=parseCaptionPromptChain(configuredChain.data);
   if(configuredChain.error || !promptChain) throw new HttpError(503,'Configure a model for each active link in Prompt Studio before generating captions.');
   try {
-   return json(await generateWithChain(client,catalog,promptChain,'all',{mimeType:image.type,base64:imageBytes.toString('base64')},(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;}));
+   return json(await generateWithChain(client,catalog,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;}));
   } catch(error) {
    if(error instanceof ChainFailure) {telemetryContext={...error.context,surface:'admin_panel'};telemetryCategory=error.errorCategory;telemetryModel=error.model;telemetryProviderStatus=error.status;return json({error:error.message,failedLink:telemetryChainContext(telemetryContext)},error.httpStatus);}
    if(error instanceof ProviderError) return json({error:error.message},502);
@@ -310,17 +312,14 @@ async function handle(request:Request) {
  if((path==='/api/media' && method==='POST') || (match && ['PUT','DELETE'].includes(method))) {
  if(path==='/api/media' && method==='POST' && request.headers.get('content-type')?.startsWith('multipart/form-data')) {
   let telemetryModel:string|undefined;
-  return withTelemetry('caption.publish',async()=>{
+  return await withTelemetry('caption.publish',async()=>{
   const length=Number(request.headers.get('content-length') || 0);
   if(length>MAX_IMAGE_BYTES+8192) return json({error:'Choose an image smaller than 3 MB.'},413);
   let form:FormData;
   try {form=await request.formData();}catch{return json({error:'Caption request must be multipart form data.'},400);}
-  const image=form.get('image');
-  if(!(image instanceof File) || !image.size) return json({error:'Choose a photo first.'},400);
-  const issue=imageFileError(image.size,image.type);
-  if(issue) return json({error:issue},400);
-  const imageBytes=Buffer.from(await image.arrayBuffer());
-  if(!matchesImageSignature(imageBytes,image.type)) return json({error:'This file does not match its image format. Choose another photo.'},400);
+  let photo;
+  try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
+  const imageBytes=Buffer.from(photo.bytes);
   let payload;
   try {payload=mediaPayload({
    title:form.get('title'),
@@ -336,10 +335,9 @@ async function handle(request:Request) {
   const activeChain=parseCaptionPromptChain(activeChainResult.data);
   if(!activeChain) throw new HttpError(503,'The prompt chain configuration is unavailable. Please try again.');
   const promptSummary=`Caption chain (${activeChain.executionMode}): ${activeChain.steps.map(step=>step.title).join(' → ')}`;
-  const imagePath=`${profile.user_id}/${randomUUID()}.${imageExtension(image.type as ImageType)}`;
-  const {error:uploadError}=await client.storage.from(CAPTION_IMAGE_BUCKET).upload(imagePath,imageBytes,{contentType:image.type,upsert:false});
-  if(uploadError) {
-   console.error('[admin-caption-generation] Photo upload failed:',uploadError.message);
+  let imagePath:string;
+  try {imagePath=photo.path ?? (await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;}
+  catch {
    throw new HttpError(502,'Could not save the caption photo.');
   }
   const {data:saved,error}=await client.rpc('admin_create_image_generation',{
@@ -352,8 +350,8 @@ async function handle(request:Request) {
    p_image_path:imagePath,
   });
   if(error || !saved) {
-   const {error:cleanupError}=await client.storage.from(CAPTION_IMAGE_BUCKET).remove([imagePath]);
-   if(cleanupError) console.error('[admin-caption-generation] Could not clean up unreferenced photo:',cleanupError.message);
+   // Another request may already be reusing this photo. Leave unused files for
+   // the image library instead of racing a concurrent caption save's cleanup.
    console.error('[admin-caption-generation] Caption save failed:',error?.message || 'No generation ID returned.');
    throw new HttpError(502,'Could not save the caption. Please try again.');
   }
