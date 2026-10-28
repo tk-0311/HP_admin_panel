@@ -1,19 +1,47 @@
 'use client';
 import {useEffect,useState,type CSSProperties,type FormEvent,type ReactNode} from 'react';
 import CreateCaptionForm from './CreateCaptionForm';
+import PromptsPanel from './PromptsPanel';
+import ChainResponsesPanel from './ChainResponsesPanel';
+import SignupDomainsPanel from './SignupDomainsPanel';
+import WhitelistedEmailsPanel from './WhitelistedEmailsPanel';
+import ModelsPanel from './ModelsPanel';
+import { failureLocation, failurePhaseLabels, type RecordedChainContext } from '../../lib/operations-diagnostics';
+import { ADMIN_VIEW_LABELS, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
 type Row=Record<string,any>;
-const labels:Record<string,string>={overview:'Overview',media:'Generations',people:'People',signals:'Community signals',operations:'Operations'};
+const labels=ADMIN_VIEW_LABELS;
+const operationsRequestPageSize=50;
 const initials=(name:string)=>String(name || '?').split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase();
 const date=(v:string)=>v && !Number.isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString('en',{month:'short',day:'numeric'}) : '—';
 function avatarStyle(url:unknown):CSSProperties {try{const parsed=new URL(String(url));if(parsed.protocol==='https:' && (parsed.hostname==='googleusercontent.com' || parsed.hostname.endsWith('.googleusercontent.com'))) return {backgroundImage:`url("${parsed.href.replace(/["\\]/g,'')}")`,backgroundSize:'cover'};}catch{}return {};}
-function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+(item.imageUrl?' photo-art':'')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{item.imageUrl&&<img src={item.imageUrl} alt={`Photo for ${item.title}`} loading="lazy"/>}{children}</div>;}
-export default function Dashboard(){
- const [view,setView]=useState('overview'),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
+function CaptionPhoto({src,alt}:{src:string;alt:string}){const [failedSource,setFailedSource]=useState('');return failedSource===src?<button type="button" className="photo-retry" onClick={()=>setFailedSource('')}>Retry photo</button>:<img src={src} alt={alt} loading="lazy" onError={()=>setFailedSource(src)}/>;}
+function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+(item.imageUrl?' photo-art':'')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{item.imageUrl&&<CaptionPhoto src={item.imageUrl} alt={`Photo for ${item.title}`}/>} {children}</div>;}
+function FailureLocation({context}:{context?:RecordedChainContext|null}) {
+ return <div className="chain-failure-location"><strong>{failureLocation(context)}</strong>{context?.phase&&<small>{failurePhaseLabels[context.phase] || context.phase}</small>}{context?.surface&&<small>{context.surface==='admin_panel'?'Admin Panel':'Humor Project'}{context.includeImage===undefined?'':context.includeImage?' · Photo + text':' · Text only'}</small>}{context?.stepDurationMs!==undefined&&<small>Link time: {context.stepDurationMs} ms</small>}</div>;
+}
+export default function Dashboard({initialView}:{initialView?:AdminView}={}){
+ const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
  const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
- async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign('/login?error=forbidden');throw new Error(body.error || 'Request failed.');}return body;}
+ const [operationRequests,setOperationRequests]=useState<Row[]>([]),[requestTotal,setRequestTotal]=useState(0),[requestOffset,setRequestOffset]=useState(0),[requestFilters,setRequestFilters]=useState({statusClass:'all',method:'all',route:'all',sortBy:'created_at',sortDirection:'desc'}),[requestsLoading,setRequestsLoading]=useState(false),[requestsError,setRequestsError]=useState('');
+ async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign(adminLoginPath(adminDestination(`${location.pathname}${location.hash}`),'forbidden'));throw new Error(body.error || 'Request failed.');}return body;}
  async function refresh(){const data=await api('/api/dashboard');setMedia(data.media);setUsers(data.users);setRatings(data.ratings);setAnalytics(data.analytics);}
- async function refreshOperations(window=operationsWindow){try{const data=await api(`/api/operations?window=${window}`);setOperations(data);setOperationsError('');}catch(e){setOperationsError((e as Error).message);}}
- useEffect(()=>{const sync=()=>setView(labels[location.hash.slice(1)]?location.hash.slice(1):'overview');sync();window.addEventListener('hashchange',sync);api('/api/session').then(s=>{setProfile(s.profile);setCsrf(s.csrfToken);return refresh();}).then(()=>refreshOperations()).catch(e=>setMessage(e.message));return ()=>window.removeEventListener('hashchange',sync);},[]);
+ async function refreshOperationRequests(window=operationsWindow,offset=0,filters=requestFilters){setRequestsLoading(true);setRequestsError('');const query=new URLSearchParams({window,statusClass:filters.statusClass,method:filters.method,route:filters.route,sortBy:filters.sortBy,sortDirection:filters.sortDirection,offset:String(offset)});try{const data=await api(`/api/operations/requests?${query}`);setOperationRequests(data.requests || []);setRequestTotal(data.total || 0);setRequestOffset(data.offset || 0);}catch(e){setRequestsError((e as Error).message);setOperationRequests([]);setRequestTotal(0);}finally{setRequestsLoading(false);}}
+ async function refreshOperations(window=operationsWindow){try{const data=await api(`/api/operations?window=${window}`);setOperations(data);setOperationsError('');}catch(e){setOperationsError((e as Error).message);}finally{await refreshOperationRequests(window,0);}}
+ function updateRequestFilter(field:keyof typeof requestFilters,value:string){const next={...requestFilters,[field]:value};setRequestFilters(next);void refreshOperationRequests(operationsWindow,0,next);}
+ function updateRequestSort(value:string){const [sortBy,sortDirection]=value.split(':');const next={...requestFilters,sortBy,sortDirection};setRequestFilters(next);void refreshOperationRequests(operationsWindow,0,next);}
+ useEffect(()=>{
+  const sync=()=>{
+   const next=adminView(location.pathname,location.hash);
+   if(next==='prompt-responses' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(RESPONSE_HISTORY_PATH);return false;}
+   if(next==='signup-domains' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(SIGNUP_DOMAINS_PATH);return false;}
+   if(next==='whitelisted-emails' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(WHITELISTED_EMAILS_PATH);return false;}
+   setView(next);return true;
+  };
+  if(!sync())return;
+  window.addEventListener('hashchange',sync);window.addEventListener('popstate',sync);window.addEventListener('pageshow',sync);
+  api('/api/session').then(s=>{setProfile(s.profile);setCsrf(s.csrfToken);return refresh();}).then(()=>refreshOperations()).catch(e=>setMessage(e.message));
+  return ()=>{window.removeEventListener('hashchange',sync);window.removeEventListener('popstate',sync);window.removeEventListener('pageshow',sync);};
+ },[]);
  useEffect(()=>{if(!message)return;const timer=setTimeout(()=>setMessage(''),6000);return ()=>clearTimeout(timer);},[message]);
  useEffect(()=>{setFormError('');if(!editing)return;const previous=document.activeElement as HTMLElement|null;const first=document.querySelector<HTMLInputElement>('.media-modal input');first?.focus();const key=(e:KeyboardEvent)=>{if(e.key==='Escape')setEditing(null);if(e.key==='Tab'){const nodes=Array.from(document.querySelectorAll<HTMLElement>('.media-modal button:not([disabled]),.media-modal input,.media-modal select,.media-modal textarea'));const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return ()=>{document.removeEventListener('keydown',key);previous?.focus();};},[editing]);
  async function signOut(){try{await api('/api/logout',{method:'POST'});window.location.assign('/login');}catch(e){setMessage((e as Error).message);}}
@@ -30,11 +58,16 @@ return <div className="app-shell">
       <a className="brand" href="/admin"><span className="brand-mark">hp</span><span>humor project<span className="brand-light"> / admin</span></span></a>
       <div className="workspace-label">WORKSPACE <span className="tiny-dot"></span></div>
       <nav className="main-nav" aria-label="Main navigation">
-        <a className={'nav-item'+(view==='overview'?' active':'')} href="#overview" onClick={()=>setView('overview')}><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
-        <a className={'nav-item'+(view==='media'?' active':'')} href="#media" onClick={()=>setView('media')}><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
-        <a className={'nav-item'+(view==='people'?' active':'')} href="#people" onClick={()=>setView('people')}><span className="nav-icon">♧</span>People</a>
-        <a className={'nav-item'+(view==='signals'?' active':'')} href="#signals" onClick={()=>setView('signals')}><span className="nav-icon">↗</span>Community signals</a>
-        <a className={'nav-item'+(view==='operations'?' active':'')} href="#operations" onClick={()=>setView('operations')}><span className="nav-icon">⌁</span>Operations</a>
+        <a className={'nav-item'+(view==='overview'?' active':'')} href="/admin#overview"><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
+        <a className={'nav-item'+(view==='media'?' active':'')} href="/admin#media"><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
+        <a className={'nav-item'+(['prompts','prompt-responses'].includes(view)?' active':'')} href="/admin#prompts"><span className="nav-icon">✳</span>Prompt Studio</a>
+        <a className={'nav-item nav-subitem'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}>Chain responses</a>
+        <a className={'nav-item'+(view==='models'?' active':'')} href="/admin#models" aria-label="Models"><span className="nav-icon">◇</span>Models</a>
+        <a className={'nav-item'+(['people','signup-domains','whitelisted-emails'].includes(view)?' active':'')} href="/admin#people"><span className="nav-icon">♧</span>People</a>
+        <a className={'nav-item nav-subitem'+(view==='signup-domains'?' active':'')} href={SIGNUP_DOMAINS_PATH}>Signup domains</a>
+        <a className={'nav-item nav-subitem'+(view==='whitelisted-emails'?' active':'')} href={WHITELISTED_EMAILS_PATH}>Whitelisted emails</a>
+        <a className={'nav-item'+(view==='signals'?' active':'')} href="/admin#signals"><span className="nav-icon">↗</span>Community signals</a>
+        <a className={'nav-item'+(view==='operations'?' active':'')} href="/admin#operations"><span className="nav-icon">⌁</span>Operations</a>
       </nav>
       <div className="sidebar-bottom">
         <div className="sidebar-note"><span className="note-spark">✳</span><div><strong>A little more wonder.</strong><p>Good things are being made today.</p></div></div>
@@ -48,7 +81,7 @@ return <div className="app-shell">
 
     <main className="main-content">
       <header className="topbar">
-        <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong id="crumb-current">{labels[view]}</strong></div>
+        <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span>{view==='prompt-responses'&&<><a href="/admin#prompts">Prompt Studio</a><span className="crumb-slash">/</span></>}<strong id="crumb-current">{view?labels[view]:'Loading…'}</strong></div>
         <div className="topbar-right"><span className="live-indicator"><i></i> LIVE DATA</span><span className="topbar-date" id="today-date">{new Date().toLocaleDateString("en",{weekday:"long",month:"long",day:"numeric"})}</span><div className="tiny-avatar" id="top-avatar" style={avatarStyle(profile?.avatar)}>{initials(profile?.name || "Admin")}</div></div>
       </header>
       <section id="view-overview" className="view-panel" hidden={view !== 'overview'}>
@@ -97,7 +130,7 @@ return <div className="app-shell">
             </div>
           </article>
           <article className="panel formats-panel">
-            <div className="panel-heading"><div><span className="eyebrow">WHAT'S IN THE MIX</span><h2>Humor styles</h2></div><button className="text-link" onClick={()=>setView('media')}>All work ↗</button></div>
+            <div className="panel-heading"><div><span className="eyebrow">WHAT'S IN THE MIX</span><h2>Humor styles</h2></div><a className="text-link" href="/admin#media">All work ↗</a></div>
             <div className="format-content">
               <div className="donut-wrap"><div className="donut" id="format-donut" style={{background:`conic-gradient(#53683d 0 ${share("dry")}%, #c4cfad ${share("dry")}% ${share("dry")+share("absurd")}%, #e9e9df ${share("dry")+share("absurd")}% 100%)`}}><div><strong id="format-total">{analytics.mediaCount ?? '—'}</strong><span>total captions</span></div></div></div>
               <div className="format-legend">
@@ -112,7 +145,7 @@ return <div className="app-shell">
 
         <div className="lower-grid">
           <article className="panel recent-panel">
-            <div className="panel-heading"><div><span className="eyebrow">FRESH FROM THE STUDIO</span><h2>Recent generations</h2></div><button className="text-link" onClick={()=>setView('media')}>View all ↗</button></div>
+            <div className="panel-heading"><div><span className="eyebrow">FRESH FROM THE STUDIO</span><h2>Recent generations</h2></div><a className="text-link" href="/admin#media">View all ↗</a></div>
             <div id="recent-media" className="recent-list">{media.slice(0,4).map(item=><div className="recent-item" key={item.id}><Art item={item} small/><div className="recent-info"><strong>{item.title}</strong><span>by {item.creator} · {item.type}</span></div><div className="recent-meta"><span>↑ {item.likes} · ↓ {item.dislikes}</span><small>{date(item.createdAt)}</small></div></div>)}</div>
           </article>
           <article className="panel delight-panel">
@@ -124,12 +157,39 @@ return <div className="app-shell">
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
       </section>
 
+      {view === 'models' && csrf && <section id="view-models" className="view-panel"><ModelsPanel csrf={csrf}/></section>}
       <section id="view-media" className="view-panel" hidden={view !== 'media'}>
         <div className="page-heading compact-heading"><div><span className="eyebrow">THE WORK, IN PROGRESS</span><h1>Generations <em>library.</em></h1><p className="heading-sub">The latest 500 captions from your community.</p></div><button className="button button-dark" onClick={()=>setEditing({})}><span>＋</span> New generation</button></div>
         <div className="toolbar panel"><div className="search-box"><span>⌕</span><input id="media-search" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} type="search" placeholder="Find a caption…" aria-label="Search captions" /></div><div className="toolbar-right"><select id="media-status-filter" value={status} onChange={e=>setStatus(e.target.value)} aria-label="Filter by status"><option value="All">All captions</option><option>Published</option></select><span className="result-count" id="media-count">{filteredMedia.length} captions</span></div></div>
         <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span className="media-vote-totals"><span>↑ {item.likes} likes</span><span>↓ {item.dislikes} dislikes</span><span>★ {Number(item.rating).toFixed(1)}</span></span></div></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
       </section>
+
+      <section id="view-prompts" className="view-panel" hidden={view !== 'prompts'}>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">COMPOSE THE GENERATION FLOW</span><h1>Prompt <em>Studio.</em></h1><p className="heading-sub">Build separate prompt chains for the community and admin caption studios. Create, reorder, or disable links that pass each result to the next.</p></div><a className="button button-quiet" href={RESPONSE_HISTORY_PATH}>Read chain responses ↗</a></div>
+        <PromptsPanel csrf={csrf} />
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>SEPARATE GENERATION CHAINS</span></footer>
+      </section>
+
+      {view==='prompt-responses' && <section id="view-prompt-responses" className="view-panel">
+        <div className="page-heading compact-heading"><div><span className="eyebrow">PROMPT STUDIO / RESPONSE HISTORY</span><h1>Chain <em>responses.</em></h1><p className="heading-sub">Follow what each model returned, one link at a time.</p></div><a className="button button-quiet" href="/admin#prompts">← Prompt Studio</a></div>
+        <ChainResponsesPanel />
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PROMPT STUDIO · CHAIN RESPONSES</span></footer>
+      </section>}
+
+      {view==='signup-domains' && <section id="view-signup-domains" className="view-panel">
+        <div className="page-heading compact-heading"><div><span className="eyebrow">PEOPLE / SIGNUP ACCESS</span><h1>Signup <em>domains.</em></h1><p className="heading-sub">Choose which email domains can join your community.</p></div><a className="button button-quiet" href="/admin#people">← People</a></div>
+        {csrf ? <SignupDomainsPanel csrf={csrf} /> : <p className="chain-response-help" role="status">Loading signup settings…</p>}
+        <p className="chain-response-help"><a className="text-link" href={WHITELISTED_EMAILS_PATH}>Manage individual whitelisted email addresses ↗</a></p>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PEOPLE · SIGNUP DOMAINS</span></footer>
+      </section>}
+
+      {view==='whitelisted-emails' && <section id="view-whitelisted-emails" className="view-panel">
+        <div className="page-heading compact-heading"><div><span className="eyebrow">PEOPLE / SIGNUP ACCESS</span><h1>Whitelisted <em>emails.</em></h1><p className="heading-sub">Allow specific email addresses to sign up, including addresses outside your allowed domains.</p></div><a className="button button-quiet" href="/admin#people">← People</a></div>
+        {csrf ? <WhitelistedEmailsPanel csrf={csrf} /> : <p className="chain-response-help" role="status">Loading whitelisted emails…</p>}
+        <p className="chain-response-help"><a className="text-link" href={SIGNUP_DOMAINS_PATH}>Manage allowed signup domains ↗</a></p>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PEOPLE · WHITELISTED EMAILS</span></footer>
+      </section>}
 
       <section id="view-people" className="view-panel" hidden={view !== 'people'}>
         <div className="page-heading compact-heading"><div><span className="eyebrow">THE PEOPLE BEHIND THE PROMPTS</span><h1>A lovely bunch <em>of creators.</em></h1><p className="heading-sub">The latest 1,000 profiles in the Humor Project community.</p></div><div className="people-total"><strong id="people-total">{users.length}</strong><span>CREATORS</span></div></div>
@@ -150,7 +210,7 @@ return <div className="app-shell">
       </section>
 
       <section id="view-operations" className="view-panel" hidden={view !== 'operations'}>
-        <div className="page-heading compact-heading"><div><span className="eyebrow">APPLICATION HEALTH</span><h1>Operations <em>at a glance.</em></h1><p className="heading-sub">Authenticated app activity and AI generation performance. Request details and user data are never stored.</p></div><label className="operations-window">Time window<select value={operationsWindow} onChange={event=>{setOperationsWindow(event.target.value);refreshOperations(event.target.value);}}><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select></label></div>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">APPLICATION HEALTH</span><h1>Operations <em>at a glance.</em></h1><p className="heading-sub">Authenticated app activity and AI generation performance. Request metadata is retained for up to 30 days; request bodies and user identifiers are never stored.</p></div><label className="operations-window">Time window<select value={operationsWindow} onChange={event=>{setOperationsWindow(event.target.value);refreshOperations(event.target.value);}}><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select></label></div>
         {operationsError ? <div className="panel operations-notice" role="status"><strong>Metrics unavailable.</strong><p>{operationsError} Apply the operations telemetry SQL migration and deploy the Humor Project instrumentation.</p></div> : <>
           <div className="signal-summary operations-summary">
             <article className="signal-card"><span>REQUESTS</span><strong>{operations?.totals?.requests ?? '—'}</strong><small>Tracked authenticated requests</small></article>
@@ -162,9 +222,31 @@ return <div className="app-shell">
             <article className="panel table-panel operations-panel"><div className="table-heading"><div><span className="eyebrow">MODEL PERFORMANCE</span><h2>AI caption generation</h2></div></div><div className="table-scroll"><table><thead><tr><th>MODEL</th><th>REQUESTS</th><th>SUCCESS</th><th>FAILURE</th><th>P50</th><th>P95</th><th>P99</th></tr></thead><tbody>{(operations?.generations || []).map((generation:Row)=><tr key={generation.model || 'not recorded'}><td>{generation.model || 'Unknown'}</td><td>{generation.requests}</td><td>{generation.successes}</td><td>{generation.failures} ({generation.failure_rate}%)</td><td>{Math.round(generation.p50_ms)} ms</td><td>{Math.round(generation.p95_ms)} ms</td><td>{Math.round(generation.p99_ms)} ms</td></tr>)}</tbody></table>{!operations?.generations?.length&&<p className="operations-empty">No generation telemetry in this window yet.</p>}</div></article>
             <article className="panel table-panel operations-panel"><div className="table-heading"><div><span className="eyebrow">FAILURE BREAKDOWN</span><h2>Common errors</h2></div></div><div className="table-scroll"><table><thead><tr><th>CATEGORY</th><th>PROVIDER STATUS</th><th>OCCURRENCES</th></tr></thead><tbody>{(operations?.errors || []).map((error:Row,index:number)=><tr key={`${error.category}-${error.provider_status}-${index}`}><td>{error.category}</td><td>{error.provider_status ?? '—'}</td><td>{error.occurrences}</td></tr>)}</tbody></table>{!operations?.errors?.length&&<p className="operations-empty">No failures recorded in this window.</p>}</div></article>
           </div>
-          <p className="operations-footnote">Metrics include only authenticated operations instrumented in the Humor Project. Percentiles use recorded operation durations; no request bodies, prompts, captions, images, auth tokens, or user identifiers are collected.</p>
+          <article className="panel table-panel operations-panel chain-failures-panel">
+            <div className="table-heading"><div><span className="eyebrow">PROMPT CHAIN DIAGNOSTICS</span><h2>Where caption generation failed</h2><p>Grouped by the link and failure phase recorded for each request. Historical requests have no link details.</p></div></div>
+            <div className="table-scroll"><table><thead><tr><th>FAILED AT</th><th>MODEL</th><th>PROVIDER HTTP</th><th>FAILURES</th></tr></thead><tbody>
+              {(operations?.chainFailures || []).map((failure:Row,index:number)=><tr key={index}><td><FailureLocation context={failure.context}/></td><td><code>{failure.model || 'Not recorded'}</code>{failure.context?.provider&&<span className="diagnostic-sub">{failure.context.provider}</span>}</td><td>{failure.providerStatus ?? '—'}</td><td>{failure.failures}</td></tr>)}
+            </tbody></table>{!operations?.chainFailures?.length&&<p className="operations-empty">No caption-generation failures in this window.</p>}</div>
+          </article>
+          <article className="panel table-panel operations-panel request-log-panel">
+            <div className="table-heading"><div><span className="eyebrow">REQUEST HISTORY</span><h2>Tracked requests</h2><p>Existing instrumented operations only. No request payloads or user identifiers.</p></div></div>
+            <div className="operations-request-controls">
+              <label>HTTP status<select value={requestFilters.statusClass} onChange={event=>updateRequestFilter('statusClass',event.target.value)}><option value="all">All statuses</option><option value="2xx">2xx</option><option value="3xx">3xx</option><option value="4xx">4xx</option><option value="5xx">5xx</option><option value="unknown">Unknown / historical</option></select></label>
+              <label>Request method<select value={requestFilters.method} onChange={event=>updateRequestFilter('method',event.target.value)}><option value="all">All methods</option><option value="SERVER_ACTION">Server action</option><option value="GET">GET</option><option value="POST">POST</option><option value="PUT">PUT</option><option value="PATCH">PATCH</option><option value="DELETE">DELETE</option></select></label>
+              <label>Operation<select value={requestFilters.route} onChange={event=>updateRequestFilter('route',event.target.value)}><option value="all">All operations</option><option value="caption.generate">caption.generate</option><option value="caption.publish">caption.publish</option><option value="vote.submit">vote.submit</option><option value="comments.list">comments.list</option><option value="comments.create">comments.create</option><option value="comments.like">comments.like</option></select></label>
+              <label>Sort by<select value={`${requestFilters.sortBy}:${requestFilters.sortDirection}`} onChange={event=>updateRequestSort(event.target.value)}><option value="created_at:desc">Newest first</option><option value="created_at:asc">Oldest first</option><option value="http_status:asc">HTTP status: low to high</option><option value="http_status:desc">HTTP status: high to low</option><option value="method:asc">Method: A–Z</option><option value="method:desc">Method: Z–A</option><option value="route:asc">Operation: A–Z</option><option value="route:desc">Operation: Z–A</option></select></label>
+            </div>
+            <div className="request-list-meta" role="status">{requestsLoading?'Loading requests…':requestsError?'Request list unavailable.':`Showing ${requestTotal?requestOffset+1:0}–${Math.min(requestOffset+operationRequests.length,requestTotal)} of ${requestTotal} requests`}</div>
+            {requestsError&&<p className="operations-empty" role="alert">{requestsError}</p>}
+            <div className="table-scroll"><table className="request-history-table"><thead><tr><th>TIME</th><th>HTTP STATUS</th><th>OPERATION RESULT</th><th>METHOD</th><th>OPERATION</th><th>FAILED AT</th><th>MODEL</th><th>TOTAL DURATION</th><th>ERROR / PROVIDER</th></tr></thead><tbody>
+              {operationRequests.map((request:Row)=><tr key={request.id}><td>{request.createdAt?new Date(request.createdAt).toLocaleString('en',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—'}</td><td><span className={`request-status ${request.httpStatus?`status-${Math.floor(Number(request.httpStatus)/100)}xx`:'status-unknown'}`}>{request.httpStatus?`${request.httpStatus} (${Math.floor(Number(request.httpStatus)/100)}xx)`:'Unknown'}</span></td><td><span className={`request-outcome ${request.success?'outcome-success':'outcome-failure'}`}>{request.success?'Succeeded':'Failed'}</span></td><td>{request.method}</td><td><code>{request.route}</code></td><td>{!request.success&&request.route==='caption.generate'?<FailureLocation context={request.chainContext}/>: '—'}</td><td><code>{request.model || '—'}</code>{request.chainContext?.provider&&<span className="diagnostic-sub">{request.chainContext.provider}</span>}</td><td>{request.durationMs==null?'—':`${Math.round(Number(request.durationMs))} ms`}</td><td>{request.errorCategory || '—'}{request.providerStatus&&<span className="diagnostic-sub">Provider HTTP {request.providerStatus}</span>}</td></tr>)}
+              {!requestsLoading&&!requestsError&&operationRequests.length===0&&<tr><td colSpan={9} className="request-history-empty">No tracked requests match these filters.</td></tr>}
+            </tbody></table></div>
+            <div className="request-pagination"><span>{requestTotal} matching requests</span><div><button type="button" className="button button-secondary" disabled={requestsLoading||requestOffset===0} onClick={()=>void refreshOperationRequests(operationsWindow,Math.max(0,requestOffset-operationsRequestPageSize))}>Previous</button><button type="button" className="button button-secondary" disabled={requestsLoading||requestOffset+operationRequests.length>=requestTotal} onClick={()=>void refreshOperationRequests(operationsWindow,requestOffset+operationsRequestPageSize)}>Next</button></div></div>
+          </article>
+          <p className="operations-footnote">Metrics include only authenticated operations instrumented in the Humor Project. The HTTP status is the actual server-action transport response; business success or failure is shown separately, so a failed operation may still have HTTP 200. Older events may have unknown HTTP status or failure location because those details were not recorded. Link names, positions, model/provider and failure phases are snapshots; later prompt edits do not change them. No request bodies, prompts, captions, images, auth tokens, or user identifiers are collected.</p>
         </>}
-        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>OPERATIONS · AGGREGATED METRICS</span></footer>
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>OPERATIONS · METRICS + REQUEST HISTORY</span></footer>
       </section>
     </main>
 

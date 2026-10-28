@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
+import { failureLocation } from '../../lib/operations-diagnostics';
 import { imageFileError } from '../../lib/caption-generation';
+import { CAPTION_STYLE_ORDER, CAPTION_STYLE_LABELS, captionChoicesForStyle, captionStyleAt, captionStyleForKey, validateAllCaptionOptions, type CaptionStyle } from '../../lib/caption-choices';
 
 type Creator = { id: string; name: string };
 type GeneratedOptions = { captions: string[]; model: string };
@@ -19,13 +21,15 @@ export default function CreateCaptionForm({
 }) {
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
-  const [style, setStyle] = useState('dry');
+  const [activeStyle, setActiveStyle] = useState<CaptionStyle>('dry');
   const [options, setOptions] = useState<GeneratedOptions | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [creatorId, setCreatorId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
+  const pickerId = useId();
+  const tabs = useRef<Partial<Record<CaptionStyle, HTMLButtonElement | null>>>({});
 
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview);
@@ -33,6 +37,7 @@ export default function CreateCaptionForm({
 
   function clearOptions() {
     setOptions(null);
+    setActiveStyle('dry');
     setSelected(null);
     setError('');
   }
@@ -63,7 +68,6 @@ export default function CreateCaptionForm({
     clearOptions();
     const form = new FormData();
     form.set('image', image);
-    form.set('style', style);
     try {
       const response = await fetch('/api/captions', {
         method: 'POST',
@@ -71,11 +75,11 @@ export default function CreateCaptionForm({
         body: form,
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not generate caption options.');
-      if (!Array.isArray(result.captions) || result.captions.length !== 3 || typeof result.model !== 'string') {
-        throw new Error('Gemini returned unusable caption options. Please try again.');
+      if (!response.ok) throw new Error(`${result.failedLink ? `${failureLocation(result.failedLink)}: ` : ''}${result.error || 'Could not generate caption options.'}`);
+      if (typeof result.model !== 'string') {
+        throw new Error('The AI model returned unusable caption options. Please try again.');
       }
-      setOptions({ captions: result.captions, model: result.model });
+      setOptions({ captions: validateAllCaptionOptions(result.captions), model: result.model });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not generate captions. Please try again.');
     } finally {
@@ -91,7 +95,7 @@ export default function CreateCaptionForm({
     form.set('image', image);
     form.set('title', options.captions[selected]);
     form.set('creatorId', creatorId);
-    form.set('type', style);
+    form.set('type', captionStyleAt(selected)!);
     form.set('model', options.model);
     try {
       const response = await fetch('/api/media', {
@@ -111,7 +115,7 @@ export default function CreateCaptionForm({
 
   return <div id="create-caption-form" className="caption-create-form">
     <label>Photo<input ref={input} type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={chooseImage} aria-describedby="caption-image-help" /></label>
-    <p id="caption-image-help" className="caption-form-help">JPEG, PNG, or WebP · up to 3 MB. Gemini will suggest captions based on the photo.</p>
+    <p id="caption-image-help" className="caption-form-help">JPEG, PNG, or WebP · up to 3 MB. AI will suggest captions based on the photo.</p>
     {preview && <div className="caption-image-preview">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={preview} alt="Selected photo for caption generation" onError={() => setError('This photo could not be opened. Choose another file.')} />
@@ -122,18 +126,25 @@ export default function CreateCaptionForm({
         if (input.current) input.current.value = '';
       }}>Remove photo</button>
     </div>}
-    <label>Humor style<select value={style} disabled={busy} onChange={event => { setStyle(event.target.value); clearOptions(); }}>
-      <option value="dry">Dry</option><option value="absurd">Absurd</option><option value="wholesome">Wholesome</option>
-    </select></label>
+    <p className="caption-form-help">Get three dry, three wholesome, and three absurd captions. Browse one style at a time.</p>
     <button type="button" className="button button-dark" disabled={busy || !image} onClick={generate}>
-      {busy && !options ? 'Thinking of three good ones…' : options ? 'Generate three more' : 'Generate caption options'}
+      {busy && !options ? 'Finding your flavor of funny…' : options ? 'Generate new captions' : 'Generate caption options'}
     </button>
     {options && <section className="caption-option-list" aria-labelledby="caption-option-title">
       <h3 id="caption-option-title">Choose a caption</h3>
-      {options.captions.map((caption, index) => <label className="caption-option" key={`${index}-${caption}`}>
+      <div role="tablist" aria-label="Caption humor style" className="caption-style-tabs">
+        {CAPTION_STYLE_ORDER.map(style => <button key={style} ref={element => { tabs.current[style] = element; }} type="button" role="tab" id={`${pickerId}-${style}`} aria-selected={activeStyle === style} aria-controls={`${pickerId}-options`} tabIndex={activeStyle === style ? 0 : -1} disabled={busy} onClick={() => setActiveStyle(style)} onKeyDown={event => {
+          const next = captionStyleForKey(style, event.key);
+          if (next) { event.preventDefault(); setActiveStyle(next); tabs.current[next]?.focus(); }
+        }}>{CAPTION_STYLE_LABELS[style]}</button>)}
+      </div>
+      <div role="tabpanel" id={`${pickerId}-options`} aria-labelledby={`${pickerId}-${activeStyle}`} className="caption-style-options">
+      {captionChoicesForStyle(options.captions, activeStyle).map(({ caption, index }) => <label className="caption-option" key={`${index}-${caption}`}>
         <input type="radio" name="caption-choice" value={index} disabled={busy} checked={selected === index} onChange={() => setSelected(index)} />
         <span>{caption}</span>
       </label>)}
+      </div>
+      {selected !== null && <div className="caption-selection-preview" role="status"><strong>Selected · {CAPTION_STYLE_LABELS[captionStyleAt(selected)!]}</strong><p>{options.captions[selected]}</p></div>}
       <label>Creator<select value={creatorId} disabled={busy} onChange={event => setCreatorId(event.target.value)} required>
         <option value="">Choose a creator</option>
         {users.map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
@@ -146,6 +157,6 @@ export default function CreateCaptionForm({
         {busy ? 'Saving…' : 'Publish caption ↗'}
       </button>}
     </div>
-    <p className="caption-form-help" role="status">{busy ? (options ? 'Saving your caption and photo…' : 'Generating three caption options…') : ''}</p>
+    <p className="caption-form-help" role="status">{busy ? (options ? 'Saving your caption and photo…' : 'Generating three captions for each humor style…') : options ? 'Nine captions are ready. Browse three per style and choose your favorite.' : ''}</p>
   </div>;
 }

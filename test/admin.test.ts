@@ -5,6 +5,29 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mediaPayload,isAdmin} from '../lib/validation';
 import {buildImageCaptionPrompt,imageFileError,matchesImageSignature,parseCaptionOptions,parseHumorStyle} from '../lib/caption-generation';
+import {buildCaptionStagePrompt,DEFAULT_CAPTION_PROMPT_CHAIN,parseCaptionPromptChain} from '../lib/prompt-chain';
+import {modelPayload,selectModel,type ModelCatalog} from '../lib/ai-models';
+
+test('model validation and selection only allow registered provider models',()=>{
+ assert.deepEqual(modelPayload({name:' Flash ',model_id:' gemini-flash '}),{name:'Flash',model_id:'gemini-flash',provider:'gemini',api_base_url:null});
+ for(const value of [null,[],{}, {name:'Name',model_id:'https://example.com'}, {name:'Name',model_id:'gemini-flash',provider:'unknown'}, {name:'x'.repeat(81),model_id:'gemini-flash'}]) assert.throws(()=>modelPayload(value));
+ const catalog:ModelCatalog={models:[{id:'first',name:'First',model_id:'gemini-first',provider:'gemini'},{id:'second',name:'Second',model_id:'gemini-second',provider:'gemini'}],defaults:{admin_panel:'first',humor_project:'second'}};
+ assert.equal(selectModel(catalog,'admin_panel',null)?.model_id,'gemini-first');
+ assert.equal(selectModel(catalog,'humor_project','')?.model_id,'gemini-second');
+ assert.equal(selectModel(catalog,'admin_panel','second')?.model_id,'gemini-second');
+ for(const value of ['deleted','gemini-first',42,{}]) assert.equal(selectModel(catalog,'admin_panel',value),undefined);
+});
+
+test('caption prompt chains validate and build in order',()=>{
+ const chain=parseCaptionPromptChain({executionMode:'sequential',steps:[{title:'Find the joke',prompt:'Find a {{style}} joke.',modelId:'22222222-2222-4222-8222-222222222222',includeImage:true},{title:'Write options',prompt:'Create three captions.',modelId:'33333333-3333-4333-8333-333333333333',includeImage:false}]});
+ assert.ok(chain);
+ assert.equal(parseCaptionPromptChain({executionMode:'combined',steps:[{title:'Ignored',prompt:'No longer allowed.'}]}),null);
+ assert.match(buildCaptionStagePrompt(chain!,'dry',0),/Find a dry joke/);
+ assert.match(buildCaptionStagePrompt(DEFAULT_CAPTION_PROMPT_CHAIN,'dry',0),/Generate original, funny captions for a college student/);
+ assert.doesNotMatch(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap'),/Generate original, funny captions for a college student/);
+ assert.ok(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap').includes('<previous-output>\nA campus mishap\n</previous-output>'));
+ assert.match(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap'),/Return only JSON with a captions array/);
+});
 
 test('strict role authorization and caption validation',()=>{
  for(const role of ['user','Admin','true',true,null,undefined]) assert.equal(isAdmin({role}),false);
@@ -28,7 +51,23 @@ test('strict role authorization and caption validation',()=>{
 test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async()=>{
  let role:unknown='admin';let mutations=0;const verifiers=new Map<string,string>();
  const id='11111111-1111-4111-8111-111111111111';
+ const modelId='22222222-2222-4222-8222-222222222222';
+ let extraModelId='33333333-3333-4333-8333-333333333333';
+ let models:any[]=[{id:modelId,name:'Primary',model_id:'gemini-primary',provider:'gemini'}];
+ const modelDefaults:Record<string,string>={admin_panel:modelId,humor_project:modelId};
  let media:any[]=[{id,title:'First caption',creatorId:id,type:'dry',model:'Gemini',prompt:'A longer situation',createdAt:new Date().toISOString(),likes:0,dislikes:0,rating:0,status:'Published',creator:'Admin'}];
+ let promptSaves=0;let requestPageCalls=0;let requestPageArgs:any=null;let requestPageErrorCode:string|null=null;let telemetryEvents:any[]=[];
+ const responseWrites:any[]=[];
+ const responseRuns=[{id,surface:'humor_project',status:'completed',duration_ms:42,step_count:1,failure_phase:null,created_at:new Date().toISOString(),steps:[{index:1,position:1,title:'Writer',model:'gemini-test',modelName:'Test',provider:'gemini',includeImage:true,status:'completed',response:'Private visible model response',durationMs:42}]}];
+ let responseHistoryQuery:URL|null=null;
+ let restrictSignup=false;let domainMutations=0;
+ let signupDomains=[{id,domain:'columbia.edu',created_at:new Date().toISOString(),updated_at:new Date().toISOString()}];
+ let emailMutations=0;
+ let whitelistedEmails=[{id,email:'invited@outside.test',created_at:new Date().toISOString(),updated_at:new Date().toISOString()}];
+ let promptChains:any[]=[
+  {surface:'humor_project',executionMode:'sequential',steps:[{id:'44444444-4444-4444-8444-444444444444',title:'Humor default',prompt:'Create captions.',enabled:true,position:0,modelId,includeImage:true}]},
+  {surface:'admin_panel',executionMode:'sequential',steps:[{id:'55555555-5555-4555-8555-555555555555',title:'Admin default',prompt:'Create admin captions.',enabled:true,position:0,modelId,includeImage:true}]},
+ ];
  const mock=createServer(async(req,res)=>{
   let text='';for await(const part of req)text+=part;const path=new URL(req.url!,'http://localhost');const body=text&&req.headers['content-type']?.includes('application/json')?JSON.parse(text):{};res.setHeader('Content-Type','application/json');
   let data:unknown={};
@@ -36,8 +75,73 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   else if(path.pathname==='/auth/v1/user')data={id,email:'admin@example.com',identities:[{provider:'google'}]};
   else if(path.pathname==='/auth/v1/logout')data={};
   else if(path.pathname==='/rest/v1/profiles')data=[{user_id:id,username:'Admin',role,created_at:new Date().toISOString()}];
+  else if(path.pathname==='/rest/v1/ai_models'){
+   if(req.method==='POST'){
+    if(models.some(model=>model.model_id===body.model_id && model.provider===body.provider && (model.api_base_url || '')===(body.api_base_url || ''))){res.statusCode=409;data={code:'23505',message:'duplicate'};}
+    else {extraModelId=body.id;const model={...body,has_api_key:!!body.encrypted_api_key};models.push(model);res.statusCode=201;data=model;}
+   }else if(req.method==='PATCH'){
+    const target=path.searchParams.get('id')?.replace(/^eq\./,'');
+    models=models.map(model=>model.id===target?{...model,...body,has_api_key:!!body.encrypted_api_key}:model);
+    data=models.filter(model=>model.id===target).map(model=>({id:model.id}));
+   }else if(req.method==='DELETE'){
+    const target=path.searchParams.get('id')?.replace(/^eq\./,'');
+    if(Object.values(modelDefaults).includes(target || '') || promptChains.some(chain=>chain.steps.some((step:any)=>step.modelId===target))){res.statusCode=409;data={code:'23503',message:'default in use'};}
+    else {data=models.filter(model=>model.id===target).map(model=>({id:model.id}));models=models.filter(model=>model.id!==target);}
+   }else if(path.searchParams.has('id')){
+    const target=path.searchParams.get('id')?.replace(/^eq\./,'');const found=models.find(model=>model.id===target);
+    data=req.headers.accept?.includes('object+json')?found:(found?[found]:[]);
+   }else data=models;
+  }
+  else if(path.pathname==='/rest/v1/ai_model_defaults'){
+   if(req.method==='POST'){
+    if(!models.some(model=>model.id===body.model_id)){res.statusCode=409;data={code:'23503',message:'missing model'};}
+    else {modelDefaults[body.surface]=body.model_id;data=null;}
+   }else data=Object.entries(modelDefaults).map(([surface,model_id])=>({surface,model_id}));
+  }
   else if(path.pathname==='/rest/v1/rpc/get_admin_dashboard')data={users:[{id,name:'Admin',email:'admin@example.com',role:'admin',joined_at:'2026-10-01'}],media,ratings:[],analytics:{daily_counts:[],formats:{dry:1},media_count:media.length}};
-  else if(path.pathname==='/rest/v1/rpc/get_admin_operations_metrics')data={windowHours:body.p_window_hours,since:new Date().toISOString(),totals:{requests:10,failures:1,errorRate:10,p50Ms:12,p95Ms:25,p99Ms:40},routes:[{route:'caption-generation',method:'ACTION',requests:10,failures:1,error_rate:10,p50_ms:12,p95_ms:25,p99_ms:40}],generations:[{model:'gemini-test',requests:4,successes:3,failures:1,failure_rate:25,p50_ms:20,p95_ms:30,p99_ms:40}],errors:[{category:'provider_error',provider_status:429,occurrences:1}]};
+  else if(path.pathname==='/rest/v1/rpc/get_admin_operations_metrics')data={windowHours:body.p_window_hours,since:new Date().toISOString(),totals:{requests:10,failures:1,errorRate:10,p50Ms:12,p95Ms:25,p99Ms:40},routes:[{route:'caption-generation',method:'ACTION',requests:10,failures:1,error_rate:10,p50_ms:12,p95_ms:25,p99_ms:40}],generations:[{model:'gemini-test',requests:4,successes:3,failures:1,failure_rate:25,p50_ms:20,p95_ms:30,p99_ms:40}],chainFailures:[{context:{surface:'admin_panel',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},model:'gemini-test',providerStatus:429,failures:1}],errors:[{category:'provider_error',provider_status:429,occurrences:1}]};
+  else if(path.pathname==='/rest/v1/rpc/get_admin_operations_request_page'){requestPageCalls++;requestPageArgs=body;if(requestPageErrorCode){res.statusCode=404;data={code:requestPageErrorCode,message:'Function not found',details:'',hint:''};}else data={windowHours:body.p_window_hours,total:51,offset:body.p_offset,limit:50,requests:[{id:'event-1',route:'caption.generate',method:'SERVER_ACTION',httpStatus:200,success:false,durationMs:25,errorCategory:'provider_error',providerStatus:429,model:'gemini-test',chainContext:{surface:'humor_project',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},createdAt:new Date().toISOString()}]};}
+  else if(path.pathname==='/rest/v1/rpc/record_app_telemetry_v3'){telemetryEvents.push(body);data=null;}
+  else if(path.pathname==='/rest/v1/rpc/admin_list_caption_prompt_chains')data=promptChains;
+  else if(path.pathname==='/rest/v1/rpc/get_admin_panel_caption_prompt_chain'){const chain=promptChains.find(item=>item.surface==='admin_panel');data={...chain,steps:chain.steps.filter((step:any)=>step.enabled)};}
+  else if(path.pathname==='/rest/v1/rpc/admin_save_caption_prompt_chain'){
+   promptSaves++;
+   promptChains=promptChains.map(chain=>chain.surface===body.p_surface?{surface:body.p_surface,executionMode:body.p_execution_mode,steps:body.p_steps.map((step:any,position:number)=>({...step,id:`66666666-6666-4666-8666-${String(position+1).padStart(12,'0')}`,position}))}:chain);
+   data={surface:body.p_surface,executionMode:body.p_execution_mode,stepCount:body.p_steps.length};
+  }
+  else if(path.pathname==='/rest/v1/rpc/record_caption_chain_run'){responseWrites.push(body);data=null;}
+  else if(path.pathname==='/rest/v1/ai_caption_chain_runs'){
+   responseHistoryQuery=path;
+   const selected=(path.searchParams.get('select') || '').split(',');
+   let rows=responseRuns.filter(run=>(!path.searchParams.has('surface') || path.searchParams.get('surface')===`eq.${run.surface}`) && (!path.searchParams.has('status') || path.searchParams.get('status')===`eq.${run.status}`));
+   if(path.searchParams.has('id'))rows=rows.filter(run=>path.searchParams.get('id')===`eq.${run.id}`);
+   const total=rows.length;const offset=Number(path.searchParams.get('offset') || 0);rows=rows.slice(offset,offset+Number(path.searchParams.get('limit') || 20));
+   res.setHeader('Content-Range',`${rows.length?`${offset}-${offset+rows.length-1}`:'*'}/${total}`);
+   data=rows.map(run=>Object.fromEntries(Object.entries(run).filter(([key])=>selected.includes(key))));
+  }
+  else if(path.pathname==='/rest/v1/signup_domain_settings'){
+   if(req.method==='PATCH'){restrictSignup=body.restrict_signup;domainMutations++;}
+   data={restrict_signup:restrictSignup,updated_at:new Date().toISOString()};
+  }
+  else if(path.pathname==='/rest/v1/allowed_signup_domains'){
+   const target=path.searchParams.get('id')?.replace(/^eq\./,'');
+   if(req.method==='POST' || req.method==='PATCH'){
+    if(signupDomains.some(row=>row.domain===body.domain && (req.method==='POST' || row.id!==target))){res.statusCode=409;data={code:'23505',message:'duplicate'};}
+    else if(req.method==='POST'){domainMutations++;const row={id:'88888888-8888-4888-8888-888888888888',domain:body.domain,created_at:new Date().toISOString(),updated_at:new Date().toISOString()};signupDomains.push(row);data=row;res.statusCode=201;}
+    else{const row=signupDomains.find(item=>item.id===target);if(row){domainMutations++;row.domain=body.domain;row.updated_at=new Date().toISOString();}data=row || null;}
+   }else if(req.method==='DELETE'){data=signupDomains.filter(row=>row.id===target).map(row=>({id:row.id}));if((data as unknown[]).length)domainMutations++;signupDomains=signupDomains.filter(row=>row.id!==target);}
+   else{const search=(path.searchParams.get('domain') || '').replace(/^ilike\.%/,'').replace(/%$/,'');let rows=signupDomains.filter(row=>!search || row.domain.includes(search));const total=rows.length,offset=Number(path.searchParams.get('offset') || 0);rows=rows.slice(offset,offset+Number(path.searchParams.get('limit') || 25));res.setHeader('Content-Range',`${rows.length?`${offset}-${offset+rows.length-1}`:'*'}/${total}`);data=rows;}
+  }
+  else if(path.pathname==='/rest/v1/whitelisted_signup_emails'){
+   if(req.method==='GET') assert.equal(path.searchParams.get('order'),'email.asc');
+   const target=path.searchParams.get('id')?.replace(/^eq\./,'');
+   if(req.method==='POST' || req.method==='PATCH'){
+    if(whitelistedEmails.some(row=>row.email===body.email && (req.method==='POST' || row.id!==target))){res.statusCode=409;data={code:'23505',message:'duplicate'};}
+    else if(req.method==='POST'){emailMutations++;const row={id:'99999999-9999-4999-8999-999999999999',email:body.email,created_at:new Date().toISOString(),updated_at:new Date().toISOString()};whitelistedEmails.push(row);data=row;res.statusCode=201;}
+    else{const row=whitelistedEmails.find(item=>item.id===target);if(row){emailMutations++;row.email=body.email;row.updated_at=new Date().toISOString();}data=row || null;}
+   }else if(req.method==='DELETE'){data=whitelistedEmails.filter(row=>row.id===target).map(row=>({id:row.id}));if((data as unknown[]).length)emailMutations++;whitelistedEmails=whitelistedEmails.filter(row=>row.id!==target);}
+   else{const search=(path.searchParams.get('email') || '').replace(/^ilike\.%/,'').replace(/%$/,'');let rows=whitelistedEmails.filter(row=>!search || row.email.includes(search));const total=rows.length,offset=Number(path.searchParams.get('offset') || 0);rows=rows.slice(offset,offset+Number(path.searchParams.get('limit') || 25));res.setHeader('Content-Range',`${rows.length?`${offset}-${offset+rows.length-1}`:'*'}/${total}`);data=rows;}
+  }
   else if(path.pathname==='/rest/v1/ai_generations')data=[];
   else if(path.pathname.startsWith('/storage/v1/object/caption-images/'))data={Key:path.pathname};
   else if(path.pathname==='/rest/v1/rpc/admin_save_generation'){mutations++;media.push({...body,id,title:body.p_caption,creatorId:body.p_user_id,prompt:body.p_situation,type:body.p_style,model:body.p_model,createdAt:new Date().toISOString(),status:'Published',creator:'Admin'});data=id;}
@@ -49,7 +153,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  const portProbe=createServer();portProbe.listen(0,'127.0.0.1');await once(portProbe,'listening');const port=(portProbe.address() as {port:number}).port;await new Promise<void>((resolve,reject)=>portProbe.close(e=>e?reject(e):resolve()));
  const base=`http://127.0.0.1:${port}`;
  const callbackUrl=`https://127.0.0.1:${port}/auth/callback`;
- const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,GEMINI_API_KEY:'',GEMINI_MODEL:''},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,GEMINI_API_KEY:'',GEMINI_MODEL:'',AI_MODEL_ENCRYPTION_KEY:'ab'.repeat(32)},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
  const jar=new Map<string,string>();
  const absorbCookies=(response:Response)=>{
@@ -72,10 +176,17 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   let ready=false;for(let n=0;n<100;n++){if(child.exitCode!==null)throw Error(output);try{if((await request('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,100));}assert.ok(ready,output);
   const login=await request('/login');assert.match(await login.text(),/Continue with Google/);
   assert.equal((await request('/admin')).status,307);
+  const responsePageRedirect=await request('/admin/prompts/responses');assert.equal(responsePageRedirect.status,307);const responseLogin=new URL(responsePageRedirect.headers.get('location')!,base);assert.equal(responseLogin.pathname,'/login');assert.equal(responseLogin.searchParams.get('next'),'/admin/prompts/responses');
+  const responseLoginPage=await request(responseLogin.pathname+responseLogin.search);assert.match(await responseLoginPage.text(),/href="\/auth\/google\?next=%2Fadmin%2Fprompts%2Fresponses"/);
   assert.equal((await request('/api/unknown')).status,401);
+  assert.equal((await request('/api/prompt-responses')).status,401);
+  assert.equal((await request('/api/prompt-responses/'+id)).status,401);
+  assert.equal((await request('/api/signup-domains')).status,401);
+  assert.equal((await request('/api/whitelisted-emails')).status,401);
+  const emailPageRedirect=await request('/admin/whitelisted-emails');assert.equal(emailPageRedirect.status,307);assert.equal(new URL(emailPageRedirect.headers.get('location')!,base).searchParams.get('next'),'/admin/whitelisted-emails');
   assert.match((await request('/auth/callback?code=bad')).headers.get('location')!,/error=oauth/);
-  async function startSignIn(){
-   const start=await request('/auth/google');
+  async function startSignIn(next?:string){
+   const start=await request('/auth/google'+(next?`?${new URLSearchParams({next})}`:''));
    const destination=start.headers.get('location')!;
    assert.equal(start.status,307,`OAuth start failed: ${destination}`);
    const location=new URL(destination);
@@ -86,10 +197,10 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
    assert.ok(flowId);
    assert.equal(location.searchParams.get('code_challenge_method'),'s256');
    assert.ok([...jar.keys()].some(name=>name.includes('code-verifier')));
-   return {flowId,challenge:location.searchParams.get('code_challenge')!};
+   return {flowId,challenge:location.searchParams.get('code_challenge')!,next:redirectTo.searchParams.get('next')};
   }
-  async function completeSignIn(flow:{flowId:string,challenge:string},code:string){
-   const callback=await request(`/auth/callback?code=${code}&sb_flow_id=${encodeURIComponent(flow.flowId)}`);
+  async function completeSignIn(flow:{flowId:string,challenge:string,next?:string|null},code:string){
+   const callback=await request(`/auth/callback?code=${code}&sb_flow_id=${encodeURIComponent(flow.flowId)}${flow.next?`&${new URLSearchParams({next:flow.next})}`:''}`);
    return {callback,challenge:flow.challenge,code};
   }
   async function signIn(){
@@ -106,25 +217,135 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal(createHash('sha256').update(verifiers.get(secondCallback.code)!).digest('base64url'),secondCallback.challenge);
   assert.ok([...jar.keys()].some(name=>name.includes('auth-token')));
   assert.ok(jar.has('studio_admin_csrf'));
-  assert.equal((await request('/admin')).status,200);
+  const adminPage=await request('/admin');assert.equal(adminPage.status,200);assert.match(await adminPage.text(),/href="\/admin\/prompts\/responses"/);
+  const directResponses=await request('/admin/prompts/responses');assert.equal(directResponses.status,200);const responsesHtml=await directResponses.text();assert.match(responsesHtml,/id="view-prompt-responses"/);assert.match(responsesHtml,/<section id="view-overview"[^>]*hidden/);assert.match(responsesHtml,/href="\/admin#prompts"/);
+  assert.equal((await request('/admin/prompts/responses')).status,200,'a reload stays on the real subpage route');
+  const responseFlow=await startSignIn('/admin/prompts/responses');assert.equal(responseFlow.next,'/admin/prompts/responses');
+  const concurrentHomeFlow=await startSignIn();assert.equal(concurrentHomeFlow.next,null);
+  assert.match((await completeSignIn(concurrentHomeFlow,'approved-home-return')).callback.headers.get('location')!,/\/admin$/);
+  assert.equal(new URL((await completeSignIn(responseFlow,'approved-response-return')).callback.headers.get('location')!).pathname,'/admin/prompts/responses');
+  const badReturnFlow=await startSignIn('https://attacker.example');assert.equal(badReturnFlow.next,null);assert.match((await completeSignIn(badReturnFlow,'approved-safe-return')).callback.headers.get('location')!,/\/admin$/);
+  const failedReturn=await request('/auth/callback?code=invalid&next=%2Fadmin%2Fprompts%2Fresponses');const failedLogin=new URL(failedReturn.headers.get('location')!);assert.equal(failedLogin.pathname,'/login');assert.equal(failedLogin.searchParams.get('next'),'/admin/prompts/responses');assert.equal(failedLogin.searchParams.get('error'),'oauth');
   const session=await (await request('/api/session')).json();assert.ok(session.csrfToken);assert.equal(session.profile.is_superadmin,true);assert.equal(session.profile.role,'admin');assert.equal(session.accessToken,undefined);
   const dashboardResponse=await request('/api/dashboard');assert.equal(dashboardResponse.status,200);const dashboard=await dashboardResponse.json();assert.equal(dashboard.users[0].joinedAt,'2026-10-01');assert.equal(dashboard.analytics.mediaCount,media.length);
-  const operationsResponse=await request('/api/operations?window=7d');assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.windowHours,168);assert.equal(operations.totals.p95Ms,25);assert.equal(operations.generations[0].model,'gemini-test');assert.equal(operations.errors[0].provider_status,429);
+  const operationsResponse=await request('/api/operations?window=7d');assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.windowHours,168);assert.equal(operations.totals.p95Ms,25);assert.equal(operations.generations[0].model,'gemini-test');assert.equal(operations.errors[0].provider_status,429);assert.equal(operations.chainFailures[0].context.stepTitle,'Refine captions');
+  const requestPageResponse=await request('/api/operations/requests?window=7d&statusClass=4xx&method=SERVER_ACTION&route=comments.create&sortBy=http_status&sortDirection=asc&offset=50');assert.equal(requestPageResponse.status,200);const requestPage=await requestPageResponse.json();assert.equal(requestPage.total,51);assert.equal(requestPage.requests[0].httpStatus,200);assert.equal(requestPage.requests[0].chainContext.stepIndex,2);assert.equal(requestPageArgs.p_window_hours,168);assert.equal(requestPageArgs.p_status_class,'4xx');assert.equal(requestPageArgs.p_method,'SERVER_ACTION');assert.equal(requestPageArgs.p_route,'comments.create');assert.equal(requestPageArgs.p_sort_by,'http_status');assert.equal(requestPageArgs.p_sort_direction,'asc');assert.equal(requestPageArgs.p_limit,50);assert.equal(requestPageArgs.p_offset,50);
+  const requestPageCallsBeforeInvalid=requestPageCalls;assert.equal((await request('/api/operations/requests?statusClass=700')).status,400);assert.equal((await request('/api/operations/requests?offset=-1')).status,400);assert.equal(requestPageCalls,requestPageCallsBeforeInvalid);
+  requestPageErrorCode='PGRST202';const missingRequestHistory=await request('/api/operations/requests');assert.equal(missingRequestHistory.status,503);assert.match((await missingRequestHistory.json()).error,/20261027194435_operations_request_history\.sql/);requestPageErrorCode=null;
+  const chainsResponse=await request('/api/prompt-chains');assert.equal(chainsResponse.status,200);const chains=await chainsResponse.json();assert.equal(chains.chains.length,2);assert.notEqual(chains.chains[0].surface,chains.chains[1].surface);
+  const responseList=await request('/api/prompt-responses?surface=humor_project&status=completed');assert.equal(responseList.status,200);assert.equal(responseList.headers.get('cache-control'),'no-store');const responsePage=await responseList.json();assert.equal(responsePage.total,1);assert.equal(responsePage.runs[0].steps,undefined);assert.equal(responseHistoryQuery!.searchParams.get('surface'),'eq.humor_project');assert.equal(responseHistoryQuery!.searchParams.get('status'),'eq.completed');
+  const responseDetail=await request('/api/prompt-responses/'+id);assert.equal(responseDetail.status,200);assert.equal((await responseDetail.json()).run.steps[0].response,'Private visible model response');
+  assert.equal((await request('/api/prompt-responses/99999999-9999-4999-8999-999999999999')).status,404);
+  assert.equal((await request('/api/prompt-responses?surface=unknown')).status,400);assert.equal((await request('/api/prompt-responses?status=running')).status,400);assert.equal((await request('/api/prompt-responses?offset=-1')).status,400);
+  const nextResponses=await (await request('/api/prompt-responses?offset=20')).json();assert.equal(nextResponses.runs.length,0);assert.equal(nextResponses.offset,20);
   const noCsrfHeaders={'Content-Type':'application/json'};
   assert.equal((await request('/api/media',{method:'POST',headers:noCsrfHeaders,body:'{}'})).status,403);assert.equal(mutations,0);
   const mutationHeaders={'Content-Type':'application/json','X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin};
+  const signupDomainsPage=await request('/admin/signup-domains');assert.equal(signupDomainsPage.status,200);assert.match(await signupDomainsPage.text(),/id="view-signup-domains"/);
+  const domainList=await request('/api/signup-domains');assert.equal(domainList.status,200);assert.equal(domainList.headers.get('cache-control'),'no-store');const domainData=await domainList.json();assert.equal(domainData.total,1);assert.equal(domainData.domains[0].domain,'columbia.edu');assert.equal(domainData.restrictSignup,false);
+  assert.equal((await request('/api/signup-domains?offset=-1')).status,400);
+  assert.equal((await (await request('/api/signup-domains?q=missing')).json()).total,0);assert.equal((await (await request('/api/signup-domains?offset=25')).json()).domains.length,0);
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:noCsrfHeaders,body:JSON.stringify({domain:'school.edu'})})).status,403);
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'},body:JSON.stringify({domain:'school.edu'})})).status,403);
+  assert.equal(domainMutations,0);
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:'https://school.edu'})})).status,400);
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:'invalid'})).status,400);
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:'x'.repeat(1200)})})).status,413);
+  const createdDomain=await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:' @SCHOOL.EDU '})});assert.equal(createdDomain.status,201);const domainRecord=(await createdDomain.json()).domain;assert.equal(domainRecord.domain,'school.edu');
+  assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:'SCHOOL.EDU'})})).status,409);
+  const editedDomain=await request('/api/signup-domains/'+domainRecord.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({domain:'new.school.edu'})});assert.equal(editedDomain.status,200);assert.equal((await editedDomain.json()).domain.domain,'new.school.edu');
+  assert.equal((await request('/api/signup-domains/'+domainRecord.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({domain:'columbia.edu'})})).status,409);
+  assert.equal((await request('/api/signup-domain-policy',{method:'PUT',headers:noCsrfHeaders,body:JSON.stringify({restrictSignup:true})})).status,403);
+  assert.equal((await request('/api/signup-domain-policy',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({restrictSignup:'false'})})).status,400);
+  const enabledPolicy=await request('/api/signup-domain-policy',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({restrictSignup:true})});assert.equal(enabledPolicy.status,200);assert.equal((await enabledPolicy.json()).restrictSignup,true);
+  assert.equal((await (await request('/api/signup-domains')).json()).restrictSignup,true);
+  assert.equal((await request('/api/signup-domains/'+domainRecord.id,{method:'DELETE',headers:mutationHeaders})).status,200);
+  assert.equal((await request('/api/signup-domains/'+domainRecord.id,{method:'DELETE',headers:mutationHeaders})).status,404);
+  assert.equal((await request('/api/signup-domains/'+domainRecord.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({domain:'missing.edu'})})).status,404);
+  assert.equal((await request('/api/signup-domain-policy',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({restrictSignup:false})})).status,200);
+  assert.equal(domainMutations,5);
+  const whitelistPage=await request('/admin/whitelisted-emails');assert.equal(whitelistPage.status,200);assert.match(await whitelistPage.text(),/id="view-whitelisted-emails"/);
+  const emailList=await request('/api/whitelisted-emails');assert.equal(emailList.status,200);assert.equal(emailList.headers.get('cache-control'),'no-store');const emailData=await emailList.json();assert.equal(emailData.total,1);assert.equal(emailData.emails[0].email,'invited@outside.test');assert.equal(emailData.restrictSignup,false);
+  assert.equal((await (await request('/api/whitelisted-emails?q=missing')).json()).total,0);assert.equal((await (await request('/api/whitelisted-emails?offset=25')).json()).emails.length,0);assert.equal((await request('/api/whitelisted-emails?offset=-1')).status,400);
+  assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:noCsrfHeaders,body:JSON.stringify({email:'person@example.edu'})})).status,403);
+  assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'},body:JSON.stringify({email:'person@example.edu'})})).status,403);assert.equal(emailMutations,0);
+  assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:'*@example.edu'})})).status,400);
+  assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:'x'.repeat(1200)})})).status,413);
+  const newEmailResponse=await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:' PERSON.Name+tag@Example.EDU '})});assert.equal(newEmailResponse.status,201);const emailEntry=(await newEmailResponse.json()).email;assert.equal(emailEntry.email,'person.name+tag@example.edu');
+  assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:'PERSON.NAME+TAG@EXAMPLE.EDU'})})).status,409);
+  const editEmail=await request('/api/whitelisted-emails/'+emailEntry.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'renamed@example.edu'})});assert.equal(editEmail.status,200);assert.equal((await editEmail.json()).email.email,'renamed@example.edu');
+  assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'invited@outside.test'})})).status,409);
+  assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,200);
+  assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,404);
+  assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'missing@example.edu'})})).status,404);assert.equal(emailMutations,3);
+  const catalog=await (await request('/api/models')).json();assert.equal(catalog.models[0].model_id,'gemini-primary');assert.equal(catalog.defaults.admin_panel,modelId);
+  const modelBody=JSON.stringify({name:'Alternate',model_id:'gemini-alternate'});
+  assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:noCsrfHeaders})).status,403);
+  assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:{...mutationHeaders,origin:'https://attacker.example'}})).status,403);
+  assert.equal((await request('/api/models',{method:'POST',body:'bad',headers:mutationHeaders})).status,400);
+  assert.equal((await request('/api/models',{method:'POST',body:JSON.stringify({name:'Invalid',model_id:'https://example.com'}),headers:mutationHeaders})).status,400);
+  assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:mutationHeaders})).status,201);
+  assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:mutationHeaders})).status,409);
+  const keyBody=JSON.stringify({api_key:'test-new-provider-key'});
+  assert.equal((await request('/api/models/'+extraModelId,{method:'PUT',headers:noCsrfHeaders,body:keyBody})).status,403);
+  assert.equal((await request('/api/models/'+extraModelId,{method:'PUT',headers:mutationHeaders,body:keyBody})).status,200);
+  assert.ok(models.find(model=>model.id===extraModelId).encrypted_api_key.startsWith('v1.'));
+  assert.doesNotMatch(models.find(model=>model.id===extraModelId).encrypted_api_key,/test-new-provider-key/);
+  const publicCatalog=JSON.stringify(await (await request('/api/models')).json());
+  assert.doesNotMatch(publicCatalog,/test-new-provider-key|encrypted_api_key/);
+  assert.equal((await request('/api/models/'+extraModelId,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({api_key:''})})).status,200);
+  assert.equal(models.find(model=>model.id===extraModelId).encrypted_api_key,null);
+  const openaiResponse=await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'OpenAI test',provider:'openai',model_id:'test-vision-model',api_key:'test-openai-key'})});
+  assert.equal(openaiResponse.status,201);const openaiBody=await openaiResponse.json();
+  assert.equal(openaiBody.model.provider,'openai');assert.equal(openaiBody.model.has_api_key,true);assert.equal(openaiBody.model.encrypted_api_key,undefined);assert.equal(openaiBody.model.api_key,undefined);
+  assert.equal((await request('/api/models/'+openaiBody.model.id,{method:'DELETE',headers:mutationHeaders})).status,200);
+  // Restore the alternate ID after the successful second provider insert.
+  extraModelId=models.find(model=>model.model_id==='gemini-alternate').id;
+  assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://127.0.0.1/v1',api_key:'test-key'})})).status,400);
+  assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://api.example.org/v1'})})).status,400);
+  assert.equal((await request('/api/models/'+modelId,{method:'DELETE',headers:mutationHeaders})).status,409);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'invalid',model_id:extraModelId})})).status,400);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:id})})).status,409);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:extraModelId})})).status,200);
+  const updatedCatalog=await (await request('/api/models')).json();assert.equal(updatedCatalog.defaults.humor_project,extraModelId);assert.equal(updatedCatalog.defaults.admin_panel,modelId);
+  assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,409);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:modelId})})).status,200);
+  assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,200);
+  assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,404);
+  const invalidChain={surface:'admin_panel',steps:[{title:'Disabled',prompt:'Do not run.',enabled:false}]};
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(invalidChain)})).status,400);assert.equal(promptSaves,0);
+  const combinedChain={surface:'admin_panel',executionMode:'combined',steps:[{title:'Single request',prompt:'Generate captions.',enabled:true}]};
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(combinedChain)})).status,400);assert.equal(promptSaves,0);
+  const saveChain={surface:'admin_panel',steps:[{title:'Second stage',prompt:'Write {{style}} captions.',enabled:true,modelId,includeImage:true},{title:'First stage',prompt:'Find the joke.',enabled:false,modelId,includeImage:false}]};
+  const noPhotoChain={...saveChain,steps:saveChain.steps.map(step=>({...step,includeImage:false}))};
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(noPhotoChain)})).status,400);
+  const noModelChain={...saveChain,steps:saveChain.steps.map(step=>({...step,modelId:null}))};
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(noModelChain)})).status,400);
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:noCsrfHeaders,body:JSON.stringify(saveChain)})).status,403);
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(saveChain)})).status,200);assert.equal(promptSaves,1);
+  const savedChains=await (await request('/api/prompt-chains')).json();const savedAdminChain=savedChains.chains.find((chain:any)=>chain.surface==='admin_panel');
+  assert.equal(savedAdminChain.executionMode,'sequential');assert.equal(savedAdminChain.steps[0].title,'Second stage');assert.equal(savedAdminChain.steps[1].enabled,false);assert.equal(savedAdminChain.steps[0].modelId,modelId);assert.equal(savedAdminChain.steps[1].includeImage,false);
   assert.equal((await request('/api/media',{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'},body:'{}'})).status,403);
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:'bad'})).status,400);
   const imageBytes=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0]);
-  const generationForm=new FormData();generationForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');generationForm.set('style','dry');
-  assert.equal((await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:generationForm})).status,503);
+  const generationForm=new FormData();generationForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');
+  const generationResponse=await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:generationForm});assert.equal(generationResponse.status,503);assert.equal(telemetryEvents.at(-1).p_route,'caption.generate');assert.equal(telemetryEvents.at(-1).p_method,'POST');assert.equal(telemetryEvents.at(-1).p_http_status,503);assert.equal(telemetryEvents.at(-1).p_success,false);assert.equal(telemetryEvents.at(-1).p_chain_context.phase,'credentials');assert.equal(telemetryEvents.at(-1).p_chain_context.stepIndex,1);assert.equal(telemetryEvents.at(-1).p_error_category,'chain_credentials_error');assert.equal(telemetryEvents.at(-1).p_model,'gemini-primary');
   assert.equal((await request('/api/captions',{method:'POST',body:generationForm})).status,403);
+  assert.equal(responseWrites.at(-1).p_status,'failed');assert.equal(responseWrites.at(-1).p_failure_phase,'credentials');assert.equal(responseWrites.at(-1).p_steps[0].status,'failed');assert.equal(responseWrites.at(-1).p_steps[0].response,null);
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:JSON.stringify({title:'New',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,201);
   assert.equal((await request('/api/media/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({title:'Updated',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,200);
   const saveForm=new FormData();saveForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');saveForm.set('title','Photo caption');saveForm.set('creatorId',id);saveForm.set('type','dry');saveForm.set('model','gemini-test');
-  assert.equal((await request('/api/media',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin},body:saveForm})).status,201);
+  const publishResponse=await request('/api/media',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin},body:saveForm});assert.equal(publishResponse.status,201);assert.equal(telemetryEvents.at(-1).p_route,'caption.publish');assert.equal(telemetryEvents.at(-1).p_http_status,201);assert.equal(telemetryEvents.at(-1).p_success,true);assert.equal(telemetryEvents.at(-1).p_model,'gemini-test');assert.equal(telemetryEvents.at(-1).p_chain_context,null);
   assert.equal((await request('/api/media/'+id,{method:'DELETE',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin}})).status,200);assert.equal(mutations,4);
-  role='user';assert.equal((await request('/api/dashboard')).status,403);
+  role='user';assert.equal((await request('/api/dashboard')).status,403);assert.equal((await request('/api/operations/requests')).status,403);
+  const forbiddenResponses=await request('/admin/prompts/responses');assert.equal(forbiddenResponses.status,307);const forbiddenLogin=new URL(forbiddenResponses.headers.get('location')!,base);assert.equal(forbiddenLogin.pathname,'/login');assert.equal(forbiddenLogin.searchParams.get('error'),'forbidden');assert.equal(forbiddenLogin.searchParams.get('next'),'/admin/prompts/responses');
+  assert.equal((await request('/api/prompt-responses')).status,403);assert.equal((await request('/api/prompt-responses/'+id)).status,403);
+  assert.equal((await request('/api/signup-domains')).status,403);assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:'unauthorized.edu'})})).status,403);assert.equal((await request('/api/signup-domain-policy',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({restrictSignup:true})})).status,403);assert.equal(domainMutations,5);
+  assert.equal((await request('/api/whitelisted-emails')).status,403);assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:'unauthorized@example.edu'})})).status,403);assert.equal((await request('/api/whitelisted-emails/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'unauthorized@example.edu'})})).status,403);assert.equal((await request('/api/whitelisted-emails/'+id,{method:'DELETE',headers:mutationHeaders})).status,403);assert.equal(emailMutations,3);
+  assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(saveChain)})).status,403);
+  assert.equal((await request('/api/models')).status,403);
+  assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:mutationHeaders})).status,403);
+  assert.equal((await request('/api/models/'+modelId,{method:'DELETE',headers:mutationHeaders})).status,403);
   assert.match((await signIn()).callback.headers.get('location')!,/error=forbidden/);
   role='admin';
   const adminSignIn=await signIn();assert.match(adminSignIn.callback.headers.get('location')!,/\/admin$/);

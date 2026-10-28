@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
+import { redirect } from 'next/navigation';
+import { adminDestination, adminLoginPath } from './admin-navigation';
 import { createClient } from "./supabase";
 import { isAdmin } from "./validation";
 
@@ -56,6 +58,16 @@ export async function requireAdmin() {
   };
 }
 
+export async function requireAdminPage(destination = '/admin') {
+  try { await requireAdmin(); }
+  catch (error) {
+    if (error instanceof HttpError && [401, 403].includes(error.status)) {
+      redirect(adminLoginPath(destination, error.status === 403 ? 'forbidden' : undefined));
+    }
+    throw error;
+  }
+}
+
 export async function checkCsrf(request: Request, csrf: string) {
   const jar = await cookies();
   const cookie = jar.get("studio_admin_csrf")?.value ?? "";
@@ -99,9 +111,12 @@ export async function beginLogin(request: Request) {
   }
 
   const client = await createClient();
+  const next = adminDestination(new URL(request.url).searchParams.get('next'));
+  parsedRedirect.searchParams.delete('next');
+  if (next !== '/admin') parsedRedirect.searchParams.set('next', next);
   const { data, error } = await client.auth.signInWithOAuth({
     provider: "google",
-    options: { redirectTo },
+    options: { redirectTo: parsedRedirect.toString() },
   });
 
   if (error || !data.url) {
