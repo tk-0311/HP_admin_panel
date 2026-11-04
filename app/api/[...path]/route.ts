@@ -18,9 +18,11 @@ import { apiKeyPayload, modelPayload, publicModel } from '../../../lib/ai-models
 import { loadModelCatalog } from '../../../lib/model-catalog';
 import { encryptApiKey } from '../../../lib/api-key-crypto';
 import { generateWithChain } from '../../../lib/generate-captions';
+import { callPromptChain } from '../../../lib/prompt-chain-client';
 import { ProviderError } from '../../../lib/ai-provider';
 import { ChainFailure, telemetryChainContext, type ChainFailureContext } from '../../../lib/chain-diagnostics';
 export const dynamic='force-dynamic';
+export const maxDuration=300;
 async function handle(request:Request) {
  try {
  const {client,profile,csrf}=await requireAdmin(); const path=new URL(request.url).pathname, method=request.method;
@@ -44,6 +46,11 @@ async function handle(request:Request) {
   try{const response=await operation();httpStatus=response.status;return response;}
   catch(error){httpStatus=error instanceof HttpError?error.status:500;throw error;}
   finally{const extra=details();await recordTelemetry({route,method:'POST',success:httpStatus>=200&&httpStatus<400,httpStatus,durationMs:Date.now()-startedAt,...extra,errorCategory:httpStatus>=400?(extra.errorCategory || 'admin_operation_error'):undefined});}
+ };
+ const loadCaptionChains=async()=>{
+  const results=await Promise.all(['humor_project','admin_panel'].map(p_surface=>client.rpc('get_prompt_chain_for_surface',{p_surface,p_include_disabled:true})));
+  if(results.some(result=>result.error || !result.data)) throw new HttpError(503,'The shared Prompt Studio chains are unavailable.');
+  return results.map(result=>result.data);
  };
  if(method==='GET') {
  if(path==='/api/signup-domains' || path==='/api/whitelisted-emails') {
@@ -82,11 +89,10 @@ async function handle(request:Request) {
  if(path==='/api/models') {
   try {
    const catalog=await loadModelCatalog(client);
-   const {data:chains,error}=await client.rpc('admin_list_caption_prompt_chains');
-   if(error) throw new Error('Could not load prompt-link model usage.');
+   const chains=await loadCaptionChains();
    const usage:Record<string,string[]>={};
-   for(const chain of chains || []) for(const step of chain.steps || []) if(typeof step.modelId==='string') {
-    (usage[step.modelId]??=[]).push(`${chain.surface==='humor_project'?'Humor Project':'Admin Panel'} · ${step.title}`);
+   for(const chain of chains || []) for(const step of chain.steps || []) if(typeof step.model_id==='string') {
+    (usage[step.model_id]??=[]).push(`${chain.surface==='humor_project'?'Humor Project':'Admin Panel'} · ${step.title}`);
    }
    return json({...catalog,usage});
   }
@@ -137,12 +143,8 @@ async function handle(request:Request) {
   return json(requests);
  }
  if(path==='/api/prompt-chains') {
-  const {data:chains,error}=await client.rpc('admin_list_caption_prompt_chains');
-  if(error) throw new HttpError(503,'Prompt management is not set up yet. Apply the caption chain migrations and try again.');
-  if(Array.isArray(chains) && chains.some((chain:unknown)=>!chain || typeof chain!=='object' || (chain as Record<string,unknown>).executionMode!=='sequential')) {
-   throw new HttpError(503,'Apply the sequential-only caption chain migration before editing chains.');
-  }
-  return json({chains:Array.isArray(chains)?chains:[]});
+  const [chains,catalog]=await Promise.all([loadCaptionChains(),callPromptChain(client,'/api/v1/catalog',{})]);
+  return json({chains,models:catalog.models});
  }
  if(path==='/api/dashboard') {
   const {data:dashboard,error}=await client.rpc('get_admin_dashboard');
@@ -249,36 +251,14 @@ async function handle(request:Request) {
  }
  if(path==='/api/logout' && method==='POST') {await logout();return json({ok:true});}
  if(path==='/api/prompt-chains' && method==='PUT') {
-  const length=Number(request.headers.get('content-length') || 0);
-  if(length>25000) return json({error:'Prompt chain configuration is too large.'},413);
-  let body:Record<string,any>;
-  try {body=await request.json();}catch{return json({error:'Prompt chain configuration must be valid JSON.'},400);}
-  if(!body || Array.isArray(body) || typeof body!=='object'
-    || !['humor_project','admin_panel'].includes(body.surface)
-    || (body.executionMode!==undefined && body.executionMode!=='sequential')
-    || !Array.isArray(body.steps) || body.steps.length<1 || body.steps.length>5
-    || body.steps.some((step:Record<string,unknown>)=>!step || typeof step!=='object'
-      || typeof step.title!=='string' || !step.title.trim() || step.title.trim().length>80
-      || typeof step.prompt!=='string' || !step.prompt.trim() || step.prompt.trim().length>3000
-      || typeof step.enabled!=='boolean'
-      || typeof step.modelId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(step.modelId)
-      || typeof step.includeImage!=='boolean')
-    || !body.steps.some((step:Record<string,unknown>)=>step.enabled===true)
-    || body.steps.find((step:Record<string,unknown>)=>step.enabled===true)?.includeImage!==true) {
-   return json({error:'Use 1–5 sequential links, assign every link a model, and include the photo in the first active link. Keep titles under 80 characters and prompts under 3000.'},400);
-  }
-  const {data:saved,error}=await client.rpc('admin_save_caption_prompt_chain',{
-   p_surface:body.surface,
-   p_execution_mode:'sequential',
-   p_steps:body.steps.map((step:Record<string,unknown>)=>({title:String(step.title).trim(),prompt:String(step.prompt).trim(),enabled:step.enabled,modelId:step.modelId,includeImage:step.includeImage})),
-  });
-  if(error) {
-   console.error('[admin-prompt-chain] Save failed:',error.code);
-   if(['PGRST202','PGRST204','PGRST205','42883'].includes(error.code || '')) throw new HttpError(503,'Prompt management is not set up yet. Apply the shared caption prompt chains migration and try again.');
-   if(error.code==='22023') throw new HttpError(400,'Check each link’s model and photo setting. The first active link must receive the photo.');
-   throw new HttpError(502,'Could not save the prompt chain. Please try again.');
-  }
-  return json({saved});
+  if(Number(request.headers.get('content-length'))>300000) throw new HttpError(413,'Prompt chain configuration is too large.');
+  const text=await request.text();if(text.length>300000)throw new HttpError(413,'Prompt chain configuration is too large.');
+  let body:Record<string,any>;try{body=JSON.parse(text);}catch{throw new HttpError(400,'Use valid JSON.');}
+  const chain=parseCaptionPromptChain(body);
+  if(!chain || !['humor_project','admin_panel'].includes(String(chain.surface))) throw new HttpError(400,'Use a named chain with 1–20 steps, a registered model per step, text outputs, and a source image on the first active step. Titles allow 100 characters and prompts allow 12,000.');
+  const {data:saved,error}=await client.rpc('save_caption_chain',{p_surface:chain.surface,p_id:chain.id,p_revision:chain.revision,p_name:chain.name,p_description:chain.description,p_steps:chain.steps});
+  if(error) throw new HttpError(error.code==='40001'?409:error.code==='42501'?403:400,error.code==='40001'?'This chain changed in another editor. Reload before saving.':error.code==='42501'?'Editing shared prompt chains requires superadmin access.':'Could not save the chain. Check its models, prompts and photo settings.');
+  return json({id:saved});
  }
  if(path==='/api/captions' && method==='POST') {
   let telemetryContext:ChainFailureContext={surface:'admin_panel',phase:'input_validation'};
@@ -294,13 +274,11 @@ async function handle(request:Request) {
   try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
   const imageBytes=Buffer.from(photo.bytes);
   telemetryContext={surface:'admin_panel',phase:'chain_configuration'};telemetryCategory='chain_configuration_error';
-  let catalog;
-  try { catalog=await loadModelCatalog(client); } catch(error) { throw new HttpError(503,(error as Error).message); }
-  const configuredChain=await client.rpc('get_admin_panel_caption_prompt_chain');
+  const configuredChain=await client.rpc('get_prompt_chain_for_surface',{p_surface:'admin_panel',p_include_disabled:false});
   const promptChain=parseCaptionPromptChain(configuredChain.data);
   if(configuredChain.error || !promptChain) throw new HttpError(503,'Configure a model for each active link in Prompt Studio before generating captions.');
   try {
-   return json(await generateWithChain(client,catalog,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;}));
+   return json(await generateWithChain(client,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;}));
   } catch(error) {
    if(error instanceof ChainFailure) {telemetryContext={...error.context,surface:'admin_panel'};telemetryCategory=error.errorCategory;telemetryModel=error.model;telemetryProviderStatus=error.status;return json({error:error.message,failedLink:telemetryChainContext(telemetryContext)},error.httpStatus);}
    if(error instanceof ProviderError) return json({error:error.message},502);
@@ -331,10 +309,10 @@ async function handle(request:Request) {
   telemetryModel=typeof payload.model==='string'?payload.model:undefined;
   const style=parseHumorStyle(payload.style);
   if(!style || !profile.user_id) return json({error:'Could not verify the admin creator.'},403);
-  const activeChainResult=await client.rpc('get_admin_panel_caption_prompt_chain');
+  const activeChainResult=await client.rpc('get_prompt_chain_for_surface',{p_surface:'admin_panel',p_include_disabled:false});
   const activeChain=parseCaptionPromptChain(activeChainResult.data);
   if(!activeChain) throw new HttpError(503,'The prompt chain configuration is unavailable. Please try again.');
-  const promptSummary=`Caption chain (${activeChain.executionMode}): ${activeChain.steps.map(step=>step.title).join(' → ')}`;
+  const promptSummary=`Caption chain (revision ${activeChain.revision}): ${activeChain.steps.map(step=>step.title).join(' → ')}`;
   let imagePath:string;
   try {imagePath=photo.path ?? (await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;}
   catch {

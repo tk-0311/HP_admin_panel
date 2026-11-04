@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mediaPayload,isAdmin} from '../lib/validation';
 import {buildImageCaptionPrompt,imageFileError,matchesImageSignature,parseCaptionOptions,parseHumorStyle} from '../lib/caption-generation';
-import {buildCaptionStagePrompt,DEFAULT_CAPTION_PROMPT_CHAIN,parseCaptionPromptChain} from '../lib/prompt-chain';
+import {buildCaptionStagePrompt,parseCaptionPromptChain} from '../lib/prompt-chain';
 import {modelPayload,selectModel,type ModelCatalog} from '../lib/ai-models';
 
 test('model validation and selection only allow registered provider models',()=>{
@@ -18,15 +18,10 @@ test('model validation and selection only allow registered provider models',()=>
  for(const value of ['deleted','gemini-first',42,{}]) assert.equal(selectModel(catalog,'admin_panel',value),undefined);
 });
 
-test('caption prompt chains validate and build in order',()=>{
- const chain=parseCaptionPromptChain({executionMode:'sequential',steps:[{title:'Find the joke',prompt:'Find a {{style}} joke.',modelId:'22222222-2222-4222-8222-222222222222',includeImage:true},{title:'Write options',prompt:'Create three captions.',modelId:'33333333-3333-4333-8333-333333333333',includeImage:false}]});
- assert.ok(chain);
- assert.equal(parseCaptionPromptChain({executionMode:'combined',steps:[{title:'Ignored',prompt:'No longer allowed.'}]}),null);
- assert.match(buildCaptionStagePrompt(chain!,'dry',0),/Find a dry joke/);
- assert.match(buildCaptionStagePrompt(DEFAULT_CAPTION_PROMPT_CHAIN,'dry',0),/Generate original, funny captions for a college student/);
- assert.doesNotMatch(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap'),/Generate original, funny captions for a college student/);
- assert.ok(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap').includes('<previous-output>\nA campus mishap\n</previous-output>'));
- assert.match(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap'),/Return only JSON with a captions array/);
+test('caption chains use the canonical Studio format and interpolate earlier outputs',()=>{
+ const chain=parseCaptionPromptChain({id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:1,name:'Captions',description:'',steps:[{id:'11111111-1111-4111-8111-111111111111',title:'Find the joke',prompt:'Find a {{style}} joke.',model_id:'22222222-2222-4222-8222-222222222222',model:'gemini-test',include_image:true,output_type:'text'},{id:'44444444-4444-4444-8444-444444444444',title:'Write options',prompt:'Create three captions from {{previous}}.',model_id:'33333333-3333-4333-8333-333333333333',model:'writer',include_image:false,output_type:'text'}]});
+ assert.ok(chain);assert.match(buildCaptionStagePrompt(chain!,'dry',0),/Find a dry joke/);assert.match(buildCaptionStagePrompt(chain!,'dry',1,'A campus mishap'),/A campus mishap/);
+ assert.equal(parseCaptionPromptChain({executionMode:'sequential',steps:[]}),null);
 });
 
 test('strict role authorization and caption validation',()=>{
@@ -51,10 +46,10 @@ test('strict role authorization and caption validation',()=>{
 test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async()=>{
  let role:unknown='admin';let mutations=0;const verifiers=new Map<string,string>();
  const id='11111111-1111-4111-8111-111111111111';
- const modelId='22222222-2222-4222-8222-222222222222';
+ const model_id='22222222-2222-4222-8222-222222222222';
  let extraModelId='33333333-3333-4333-8333-333333333333';
- let models:any[]=[{id:modelId,name:'Primary',model_id:'gemini-primary',provider:'gemini'}];
- const modelDefaults:Record<string,string>={admin_panel:modelId,humor_project:modelId};
+ let models:any[]=[{id:model_id,name:'Primary',model_id:'gemini-primary',provider:'gemini'}];
+ const modelDefaults:Record<string,string>={admin_panel:model_id,humor_project:model_id};
  let media:any[]=[{id,title:'First caption',creatorId:id,type:'dry',model:'Gemini',prompt:'A longer situation',createdAt:new Date().toISOString(),likes:0,dislikes:0,rating:0,status:'Published',creator:'Admin'}];
  let promptSaves=0;let requestPageCalls=0;let requestPageArgs:any=null;let requestPageErrorCode:string|null=null;let telemetryEvents:any[]=[];
  const responseWrites:any[]=[];
@@ -78,9 +73,10 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   [`caption-images/${id}/published.png`,Buffer.from([137,80,78,71,13,10,26,10,0,0,0,2])],
  ]);
  let whitelistedEmails=[{id,email:'invited@outside.test',created_at:new Date().toISOString(),updated_at:new Date().toISOString()}];
+ const gatewayRequests:any[]=[];
  let promptChains:any[]=[
-  {surface:'humor_project',executionMode:'sequential',steps:[{id:'44444444-4444-4444-8444-444444444444',title:'Humor default',prompt:'Create captions.',enabled:true,position:0,modelId,includeImage:true}]},
-  {surface:'admin_panel',executionMode:'sequential',steps:[{id:'55555555-5555-4555-8555-555555555555',title:'Admin default',prompt:'Create admin captions.',enabled:true,position:0,modelId,includeImage:true}]},
+  {surface:'humor_project',id:'77777777-7777-4777-8777-777777777777',revision:1,name:'Humor captions',description:'',steps:[{id:'44444444-4444-4444-8444-444444444444',title:'Humor default',prompt:'Create captions.',enabled:true,position:0,model_id,model:'gemini-primary',include_image:true,output_type:'text'}]},
+  {surface:'admin_panel',id:'88888888-8888-4888-8888-888888888888',revision:1,name:'Admin captions',description:'',steps:[{id:'55555555-5555-4555-8555-555555555555',title:'Admin default',prompt:'Create admin captions.',enabled:true,position:0,model_id,model:'gemini-primary',include_image:true,output_type:'text'}]},
  ];
  const mock=createServer(async(req,res)=>{
   const chunks:Buffer[]=[];for await(const part of req)chunks.push(Buffer.from(part));const raw=Buffer.concat(chunks),text=raw.toString();const path=new URL(req.url!,'http://localhost');const body=text&&req.headers['content-type']?.includes('application/json')?JSON.parse(text):{};res.setHeader('Content-Type','application/json');
@@ -100,7 +96,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
     data=models.filter(model=>model.id===target).map(model=>({id:model.id}));
    }else if(req.method==='DELETE'){
     const target=path.searchParams.get('id')?.replace(/^eq\./,'');
-    if(Object.values(modelDefaults).includes(target || '') || promptChains.some(chain=>chain.steps.some((step:any)=>step.modelId===target))){res.statusCode=409;data={code:'23503',message:'default in use'};}
+    if(Object.values(modelDefaults).includes(target || '') || promptChains.some(chain=>chain.steps.some((step:any)=>step.model_id===target))){res.statusCode=409;data={code:'23503',message:'default in use'};}
     else {data=models.filter(model=>model.id===target).map(model=>({id:model.id}));models=models.filter(model=>model.id!==target);}
    }else if(path.searchParams.has('id')){
     const target=path.searchParams.get('id')?.replace(/^eq\./,'');const found=models.find(model=>model.id===target);
@@ -117,13 +113,14 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_metrics')data={windowHours:body.p_window_hours,since:new Date().toISOString(),totals:{requests:10,failures:1,errorRate:10,p50Ms:12,p95Ms:25,p99Ms:40},routes:[{route:'caption-generation',method:'ACTION',requests:10,failures:1,error_rate:10,p50_ms:12,p95_ms:25,p99_ms:40}],generations:[{model:'gemini-test',requests:4,successes:3,failures:1,failure_rate:25,p50_ms:20,p95_ms:30,p99_ms:40}],chainFailures:[{context:{surface:'admin_panel',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},model:'gemini-test',providerStatus:429,failures:1}],errors:[{category:'provider_error',provider_status:429,occurrences:1}]};
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_request_page'){requestPageCalls++;requestPageArgs=body;if(requestPageErrorCode){res.statusCode=404;data={code:requestPageErrorCode,message:'Function not found',details:'',hint:''};}else data={windowHours:body.p_window_hours,total:51,offset:body.p_offset,limit:50,requests:[{id:'event-1',route:'caption.generate',method:'SERVER_ACTION',httpStatus:200,success:false,durationMs:25,errorCategory:'provider_error',providerStatus:429,model:'gemini-test',chainContext:{surface:'humor_project',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},createdAt:new Date().toISOString()}]};}
   else if(path.pathname==='/rest/v1/rpc/record_app_telemetry_v3'){telemetryEvents.push(body);data=null;}
-  else if(path.pathname==='/rest/v1/rpc/admin_list_caption_prompt_chains')data=promptChains;
-  else if(path.pathname==='/rest/v1/rpc/get_admin_panel_caption_prompt_chain'){const chain=promptChains.find(item=>item.surface==='admin_panel');data={...chain,steps:chain.steps.filter((step:any)=>step.enabled)};}
-  else if(path.pathname==='/rest/v1/rpc/admin_save_caption_prompt_chain'){
-   promptSaves++;
-   promptChains=promptChains.map(chain=>chain.surface===body.p_surface?{surface:body.p_surface,executionMode:body.p_execution_mode,steps:body.p_steps.map((step:any,position:number)=>({...step,id:`66666666-6666-4666-8666-${String(position+1).padStart(12,'0')}`,position}))}:chain);
-   data={surface:body.p_surface,executionMode:body.p_execution_mode,stepCount:body.p_steps.length};
+  else if(path.pathname==='/rest/v1/rpc/get_prompt_chain_for_surface'){const chain=promptChains.find(item=>item.surface===body.p_surface);data={...chain,steps:body.p_include_disabled?chain.steps:chain.steps.filter((step:any)=>step.enabled)};}
+  else if(path.pathname==='/rest/v1/rpc/save_caption_chain'){
+   const chain=promptChains.find(chain=>chain.surface===body.p_surface);
+   if(chain.revision!==body.p_revision){res.statusCode=409;data={code:'40001',message:'Changed'};}
+   else{promptSaves++;promptChains=promptChains.map(chain=>chain.surface===body.p_surface?{...chain,name:body.p_name,description:body.p_description,revision:chain.revision+1,steps:body.p_steps.map((step:any,position:number)=>({...step,position}))}:chain);data=chain.id;}
   }
+  else if(path.pathname==='/api/v1/catalog'){assert.match(String(req.headers.authorization),/^Bearer /);assert.ok(req.headers['x-prompt-chain-signature']);data={version:1,models:models.map(model=>({...model,configured:true,capabilities:{image_input:true,image_output:false,source:null}}))};}
+  else if(path.pathname==='/api/v1/captions'){gatewayRequests.push(body);assert.ok(req.headers['x-prompt-chain-signature']);assert.equal(body.version,1);assert.equal(body.surface,'admin_panel');assert.equal(body.image.mime_type,'image/png');res.statusCode=503;data={version:1,error:'Could not load this link’s API key.',model:'gemini-primary',failed_step:{phase:'credentials',stepIndex:1,stepCount:1,stepPosition:1,stepTitle:'Second stage',provider:'gemini',includeImage:true}};}
   else if(path.pathname==='/rest/v1/rpc/record_caption_chain_run'){responseWrites.push(body);data=null;}
   else if(path.pathname==='/rest/v1/ai_caption_chain_runs'){
    responseHistoryQuery=path;
@@ -221,7 +218,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  const portProbe=createServer();portProbe.listen(0,'127.0.0.1');await once(portProbe,'listening');const port=(portProbe.address() as {port:number}).port;await new Promise<void>((resolve,reject)=>portProbe.close(e=>e?reject(e):resolve()));
  const base=`http://127.0.0.1:${port}`;
  const callbackUrl=`https://127.0.0.1:${port}/auth/callback`;
- const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,GEMINI_API_KEY:'',GEMINI_MODEL:'',AI_MODEL_ENCRYPTION_KEY:'ab'.repeat(32)},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,GEMINI_API_KEY:'',GEMINI_MODEL:'',AI_MODEL_ENCRYPTION_KEY:'ab'.repeat(32),PROMPT_CHAIN_URL:`http://127.0.0.1:${address.port}`},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
  const jar=new Map<string,string>();
  const absorbCookies=(response:Response)=>{
@@ -454,7 +451,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,200);
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,404);
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'missing@example.edu'})})).status,404);assert.equal(emailMutations,3);
-  const catalog=await (await request('/api/models')).json();assert.equal(catalog.models[0].model_id,'gemini-primary');assert.equal(catalog.defaults.admin_panel,modelId);
+  const catalog=await (await request('/api/models')).json();assert.equal(catalog.models[0].model_id,'gemini-primary');assert.equal(catalog.defaults.admin_panel,model_id);
   const modelBody=JSON.stringify({name:'Alternate',model_id:'gemini-alternate'});
   assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:noCsrfHeaders})).status,403);
   assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:{...mutationHeaders,origin:'https://attacker.example'}})).status,403);
@@ -479,28 +476,28 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   extraModelId=models.find(model=>model.model_id==='gemini-alternate').id;
   assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://127.0.0.1/v1',api_key:'test-key'})})).status,400);
   assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://api.example.org/v1'})})).status,400);
-  assert.equal((await request('/api/models/'+modelId,{method:'DELETE',headers:mutationHeaders})).status,409);
+  assert.equal((await request('/api/models/'+model_id,{method:'DELETE',headers:mutationHeaders})).status,409);
   assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'invalid',model_id:extraModelId})})).status,400);
   assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:id})})).status,409);
   assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:extraModelId})})).status,200);
-  const updatedCatalog=await (await request('/api/models')).json();assert.equal(updatedCatalog.defaults.humor_project,extraModelId);assert.equal(updatedCatalog.defaults.admin_panel,modelId);
+  const updatedCatalog=await (await request('/api/models')).json();assert.equal(updatedCatalog.defaults.humor_project,extraModelId);assert.equal(updatedCatalog.defaults.admin_panel,model_id);
   assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,409);
-  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:modelId})})).status,200);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:model_id})})).status,200);
   assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,200);
   assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,404);
   const invalidChain={surface:'admin_panel',steps:[{title:'Disabled',prompt:'Do not run.',enabled:false}]};
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(invalidChain)})).status,400);assert.equal(promptSaves,0);
   const combinedChain={surface:'admin_panel',executionMode:'combined',steps:[{title:'Single request',prompt:'Generate captions.',enabled:true}]};
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(combinedChain)})).status,400);assert.equal(promptSaves,0);
-  const saveChain={surface:'admin_panel',steps:[{title:'Second stage',prompt:'Write {{style}} captions.',enabled:true,modelId,includeImage:true},{title:'First stage',prompt:'Find the joke.',enabled:false,modelId,includeImage:false}]};
-  const noPhotoChain={...saveChain,steps:saveChain.steps.map(step=>({...step,includeImage:false}))};
+  const saveChain={surface:'admin_panel',id:'88888888-8888-4888-8888-888888888888',revision:1,name:'Admin captions',description:'Updated',steps:[{id:'55555555-5555-4555-8555-555555555555',title:'Second stage',prompt:'Write {{style}} captions.',enabled:true,model_id,model:'gemini-primary',include_image:true,output_type:'text'},{id:'66666666-6666-4666-8666-666666666666',title:'First stage',prompt:'Find the joke.',enabled:false,model_id,model:'gemini-primary',include_image:false,output_type:'text'}]};
+  const noPhotoChain={...saveChain,steps:saveChain.steps.map(step=>({...step,include_image:false}))};
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(noPhotoChain)})).status,400);
-  const noModelChain={...saveChain,steps:saveChain.steps.map(step=>({...step,modelId:null}))};
+  const noModelChain={...saveChain,steps:saveChain.steps.map(step=>({...step,model_id:null}))};
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(noModelChain)})).status,400);
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:noCsrfHeaders,body:JSON.stringify(saveChain)})).status,403);
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(saveChain)})).status,200);assert.equal(promptSaves,1);
   const savedChains=await (await request('/api/prompt-chains')).json();const savedAdminChain=savedChains.chains.find((chain:any)=>chain.surface==='admin_panel');
-  assert.equal(savedAdminChain.executionMode,'sequential');assert.equal(savedAdminChain.steps[0].title,'Second stage');assert.equal(savedAdminChain.steps[1].enabled,false);assert.equal(savedAdminChain.steps[0].modelId,modelId);assert.equal(savedAdminChain.steps[1].includeImage,false);
+  assert.equal(savedAdminChain.revision,2);assert.equal(savedAdminChain.steps[0].id,saveChain.steps[0].id);assert.equal(savedAdminChain.steps[0].title,'Second stage');assert.equal(savedAdminChain.steps[1].enabled,false);assert.equal(savedAdminChain.steps[0].model_id,model_id);assert.equal(savedAdminChain.steps[1].include_image,false);
   assert.equal((await request('/api/media',{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'},body:'{}'})).status,403);
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:'bad'})).status,400);
   const imageBytes=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0]);
@@ -510,7 +507,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:savedGeneration})).status,503,'saved photos reach normal model preflight');assert.equal(imageWrites.length,writesBeforeSavedGeneration);
   const invalidSaved=new FormData();invalidSaved.set('savedImageId','../private');assert.equal((await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:invalidSaved})).status,400);
   assert.equal((await request('/api/captions',{method:'POST',body:generationForm})).status,403);
-  assert.equal(responseWrites.at(-1).p_status,'failed');assert.equal(responseWrites.at(-1).p_failure_phase,'credentials');assert.equal(responseWrites.at(-1).p_steps[0].status,'failed');assert.equal(responseWrites.at(-1).p_steps[0].response,null);
+  assert.equal(responseWrites.length,0,'response recording belongs to Prompt Studio');assert.equal(gatewayRequests.length,2);assert.equal(gatewayRequests[0].chain_id,saveChain.id);assert.equal(gatewayRequests[0].revision,2);assert.equal(gatewayRequests[0].steps,undefined,'the client cannot replace configured prompts');
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:JSON.stringify({title:'New',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,201);
   assert.equal((await request('/api/media/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({title:'Updated',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,200);
   const saveForm=new FormData();saveForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');saveForm.set('title','Photo caption');saveForm.set('creatorId',id);saveForm.set('type','dry');saveForm.set('model','gemini-test');
@@ -540,7 +537,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(saveChain)})).status,403);
   assert.equal((await request('/api/models')).status,403);
   assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:mutationHeaders})).status,403);
-  assert.equal((await request('/api/models/'+modelId,{method:'DELETE',headers:mutationHeaders})).status,403);
+  assert.equal((await request('/api/models/'+model_id,{method:'DELETE',headers:mutationHeaders})).status,403);
   assert.match((await signIn()).callback.headers.get('location')!,/error=forbidden/);
   role='admin';
   const adminSignIn=await signIn();assert.match(adminSignIn.callback.headers.get('location')!,/\/admin$/);
