@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { libraryImageUrl, type ImageLinkedRecord, type LibraryImage } from '../../lib/image-library';
 import LinkedCaptionEditor from './LinkedCaptionEditor';
+import LinkedDraftEditor from './LinkedDraftEditor';
 
 const labels = { caption: 'Caption post', draft: 'Caption draft', profile: 'Profile photo', post: 'Community post' };
 
@@ -11,7 +12,7 @@ export default function ImageLinkedRecords({ image, csrf, revision, onClose, onC
   const [records, setRecords] = useState<ImageLinkedRecord[]>([]), [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0), [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true), [error, setError] = useState('');
-  const [editor, setEditor] = useState<ImageLinkedRecord | 'new' | null>(null), [busy, setBusy] = useState(false);
+  const [editor, setEditor] = useState<ImageLinkedRecord | 'new' | 'new-draft' | null>(null), [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(''), [mutationError, setMutationError] = useState('');
   const inFlight = useRef(false);
   useEffect(() => {
@@ -40,13 +41,14 @@ export default function ImageLinkedRecords({ image, csrf, revision, onClose, onC
     setRetry(value => value + 1); onChanged();
   }
   async function remove(record: ImageLinkedRecord) {
-    if (inFlight.current || busy || !window.confirm('Delete this published caption? Its votes and comments will also be removed. The stored photo will remain.')) return;
+    const draft = record.kind === 'draft';
+    if (inFlight.current || busy || !window.confirm(draft ? 'Delete this saved draft and all its options? Any published caption and the stored photo will remain.' : 'Delete this published caption? Its votes and comments will also be removed. The stored photo will remain.')) return;
     inFlight.current = true; setBusy(true); setMutationError(''); setMessage('');
     try {
-      const response = await fetch(`/api/images/${imageId}/captions/${record.id}`, { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } });
+      const response = await fetch(`/api/images/${imageId}/${draft ? 'drafts' : 'captions'}/${record.id}`, { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not delete this caption.');
-      changed('Caption deleted. The photo remains in your library.');
+      if (!response.ok) throw new Error(result.error || `Could not delete this ${draft ? 'draft' : 'caption'}.`);
+      changed(draft ? 'Draft deleted. Any published caption and the photo remain.' : 'Caption deleted. The photo remains in your library.');
     } catch (cause) { setMutationError((cause as Error).message); }
     finally { inFlight.current = false; setBusy(false); }
   }
@@ -54,12 +56,14 @@ export default function ImageLinkedRecords({ image, csrf, revision, onClose, onC
   return <dialog ref={dialog} className="image-linked-dialog" aria-labelledby="linked-records-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="image-linked-dialog-header"><div><h2 id="linked-records-title">Captions and linked records</h2><p>{image.name.split('/').at(-1)}</p></div><button type="button" className="button button-quiet" disabled={busy} onClick={onClose} aria-label="Close linked captions">Close ×</button></header>
     <div className="image-linked-dialog-body">
-    <div className="image-linked-overview"><img src={libraryImageUrl(image)} alt="Image used by the linked records" /><div><p>Edit published captions, manage their photos, or create a new caption.</p><p>Draft and profile usage is shown for reference.</p>
-      {image.bucket === 'caption-images' && <button type="button" className="button button-dark" disabled={busy || editor !== null} onClick={() => { setEditor('new'); setMessage(''); setMutationError(''); }}>Create caption</button>}
+    <div className="image-linked-overview"><img src={libraryImageUrl(image)} alt="Image used by the linked records" /><div><p>Create and manage captions, drafts, and their photos.</p><p>Profile and legacy community-post usage is shown for reference.</p>
+      {image.bucket === 'caption-images' && <div className="form-actions"><button type="button" className="button button-dark" disabled={busy || editor !== null} onClick={() => { setEditor('new'); setMessage(''); setMutationError(''); }}>Create caption</button><button type="button" className="button button-quiet" disabled={busy || editor !== null} onClick={() => { setEditor('new-draft'); setMessage(''); setMutationError(''); }}>Create draft</button></div>}
     </div></div>
     {message && <p role="status" className="signup-domain-message">{message}</p>}
     {mutationError && <p role="alert" className="form-error">{mutationError}</p>}
-    {editor && <LinkedCaptionEditor key={editor === 'new' ? 'new' : editor.id} image={image} record={editor === 'new' ? null : editor} csrf={csrf} onBusyChange={setBusy} onCancel={() => setEditor(null)} onSaved={imageChanged => changed(imageChanged ? 'Caption saved with its new photo. Its link has moved to that image.' : editor === 'new' ? 'Caption created.' : 'Caption updated.')} />}
+    {editor && (editor === 'new-draft' || (typeof editor === 'object' && editor.kind === 'draft')
+      ? <LinkedDraftEditor key={typeof editor === 'object' ? editor.id : 'new-draft'} image={image} record={typeof editor === 'object' ? editor : null} csrf={csrf} onBusyChange={setBusy} onCancel={() => setEditor(null)} onSaved={imageChanged => changed(imageChanged ? 'Draft saved with its new photo. Any published caption stays unchanged.' : editor === 'new-draft' ? 'Draft created without publishing a caption.' : 'Draft updated. Any published caption stays unchanged.')} />
+      : <LinkedCaptionEditor key={typeof editor === 'object' ? editor.id : 'new'} image={image} record={typeof editor === 'object' ? editor : null} csrf={csrf} onBusyChange={setBusy} onCancel={() => setEditor(null)} onSaved={imageChanged => changed(imageChanged ? 'Caption saved with its new photo. Its link has moved to that image.' : editor === 'new' ? 'Caption created.' : 'Caption updated.')} />)}
     <section className="image-linked-records" aria-label="Linked posts and records" aria-busy={loading}>
     <h3>Linked records</h3>
     {loading ? <p role="status">Loading linked posts…</p> : error ? <div role="alert"><p>{error}</p><button className="text-link" onClick={() => setRetry(value => value + 1)}>Try again</button></div> : <>
@@ -69,6 +73,7 @@ export default function ImageLinkedRecords({ image, csrf, revision, onClose, onC
         <p className="image-linked-meta">{record.creator}{record.style && ` · ${record.style}`}{record.createdAt && <> · <time dateTime={record.createdAt}>{new Date(record.createdAt).toLocaleString()}</time></>}</p>
         {record.content && <p className="image-linked-content">{record.content}</p>}
         {record.kind === 'caption' && <div className="form-actions"><button type="button" className="button button-quiet" disabled={busy || editor !== null} onClick={() => { setEditor(record); setMessage(''); setMutationError(''); }}>Edit caption / change image</button><button type="button" className="text-link signup-domain-delete" disabled={busy || editor !== null} onClick={() => remove(record)}>Delete caption</button></div>}
+        {record.kind === 'draft' && <><div className="form-actions"><button type="button" className="button button-quiet" disabled={busy || editor !== null} onClick={() => { setEditor(record); setMessage(''); setMutationError(''); }}>Edit draft / change image</button><button type="button" className="text-link signup-domain-delete" disabled={busy || editor !== null} onClick={() => remove(record)}>Delete draft</button></div>{record.publishedId && <p className="draft-publication-note">Published caption: <code>{record.publishedId}</code>. Draft changes leave that caption intact.</p>}</>}
         {record.captions && <details><summary>Read {record.captions.length} saved caption options</summary><ol>{record.captions.map((caption, index) => <li key={index}>{caption}</li>)}</ol></details>}
         {record.truncated && <p>Showing the first 10,000 characters.</p>}
         <details className="image-linked-id"><summary>Record details</summary><p>ID: {record.id}</p>{record.kind === 'draft' && record.publishedId && <p>Published post: {record.publishedId}</p>}</details>

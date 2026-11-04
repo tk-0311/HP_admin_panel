@@ -627,5 +627,8 @@ td { border-top: 1px solid #eff0eb; padding: 11px 14px; color: #61675e; font-siz
 .linked-caption-editor p { font-size: 12px; line-height: 1.6; }
 .linked-caption-photo { display: flex; align-items: center; gap: 16px; }
 .linked-caption-photo img { width: 140px; height: 110px; object-fit: contain; border-radius: 7px; background: var(--white); }
+.draft-option-editors { display: grid; gap: 14px; }
+.draft-option-editors label { display: grid; gap: 6px; font-size: 12px; }
+.draft-publication-note { padding: 12px; border-left: 3px solid var(--green); background: var(--paper); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 @media(max-width:600px) { .image-linked-dialog-header,.image-linked-dialog-body { padding: 16px; } .image-linked-overview,.linked-caption-photo { flex-wrap: wrap; } .linked-caption-editor { padding: 14px; } }
 @media (max-width:600px) { .image-library-editor { flex-direction: column; padding: 18px; } .image-library-upload-preview { width: 100%; } .image-library-toolbar { align-items: stretch; } }

@@ -70,6 +70,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  let pickerFixture:typeof storedImages|null=null, relinkCalls=0, lastPublishedImagePath='';
  let linkedRecordCalls=0, linkedRecordsFailure=false;
  const linkedCaptionWrites:any[]=[];let linkedCaptionError:string|null=null,linkedCaptionDeleted=true;
+ const linkedDraftWrites:any[]=[];let linkedDraftError:string|null=null,linkedDraftDeleted=true;
  const linkedRecords=[{kind:'caption',id,creator:'Admin',createdAt:new Date().toISOString(),status:'Published',content:'The post linked to this photo.',style:'dry',captions:null,publishedId:id,truncated:false},
   {kind:'draft',id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',creator:'Another creator',createdAt:new Date().toISOString(),status:'Unpublished draft',content:null,style:'mixed',captions:['Private draft option one','Private draft option two','Private draft option three'],publishedId:null,truncated:false}];
  const imageBodies=new Map<string,Buffer>([
@@ -168,6 +169,11 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   }
   else if(path.pathname==='/rest/v1/rpc/admin_relink_saved_image'){
    relinkCalls++;assert.equal(body.p_target_id,usedImageId);assert.equal(body.p_source_id,imageId);data={relinked:true,updated:2,captions:1,drafts:1,profiles:0,posts:0};
+  }
+  else if(path.pathname==='/rest/v1/rpc/admin_save_linked_draft' || path.pathname==='/rest/v1/rpc/admin_delete_linked_draft'){
+   linkedDraftWrites.push({operation:path.pathname.endsWith('admin_save_linked_draft')?'save':'delete',...body});
+   if(linkedDraftError){res.statusCode=400;data={code:linkedDraftError,message:'Private draft database failure'};}
+   else data=path.pathname.endsWith('admin_save_linked_draft')?id:linkedDraftDeleted;
   }
   else if(path.pathname==='/rest/v1/rpc/admin_save_linked_caption' || path.pathname==='/rest/v1/rpc/admin_delete_linked_caption'){
    linkedCaptionWrites.push({operation:path.pathname.endsWith('admin_save_linked_caption')?'save':'delete',...body});
@@ -346,6 +352,23 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request(`${linkedCaptionPath}/${id}`,{method:'DELETE',headers:captionHeaders})).status,200);assert.equal(linkedCaptionWrites.at(-1).operation,'delete');
   linkedCaptionDeleted=false;assert.equal((await request(`${linkedCaptionPath}/${id}`,{method:'DELETE',headers:captionHeaders})).status,404);linkedCaptionDeleted=true;
   assert.equal((await request(linkedCaptionPath,{method:'DELETE',headers:captionHeaders})).status,405);
+  const draftChoices=Array.from({length:9},(_,i)=>`Draft option ${i+1}`),draftForm=()=>{const form=new FormData();form.set('captions',JSON.stringify(draftChoices));form.set('style','mixed');return form;};
+  const linkedDraftPath=`/api/images/${usedImageId}/drafts`,draftId='dddddddd-dddd-4ddd-8ddd-dddddddddddd',draftWritesBefore=imageWrites.length;
+  assert.equal((await request(linkedDraftPath,{method:'POST',body:draftForm()})).status,403);assert.equal(linkedDraftWrites.length,0);
+  assert.equal((await request(linkedDraftPath,{method:'POST',headers:{...captionHeaders,origin:'https://attacker.example'},body:draftForm()})).status,403);
+  assert.equal((await request(linkedDraftPath,{method:'POST',headers:captionHeaders,body:draftForm()})).status,201);
+  assert.deepEqual(linkedDraftWrites.at(-1),{operation:'save',p_image_id:usedImageId,p_draft_id:null,p_captions:draftChoices,p_style:'mixed',p_image_path:null});
+  const editDraft=draftForm();editDraft.set('publishedGenerationId',imageId);editDraft.set('selectedIndex','0');editDraft.set('creatorId',imageId);
+  assert.equal((await request(`${linkedDraftPath}/${draftId}`,{method:'PUT',headers:captionHeaders,body:editDraft})).status,200);assert.equal(linkedDraftWrites.at(-1).p_draft_id,draftId);assert.equal(Object.hasOwn(linkedDraftWrites.at(-1),'p_user_id'),false);assert.equal(Object.hasOwn(linkedDraftWrites.at(-1),'p_published_generation_id'),false);
+  const moveDraft=draftForm();moveDraft.set('savedImageId',imageId);
+  const movedDraft=await request(`${linkedDraftPath}/${draftId}`,{method:'PUT',headers:captionHeaders,body:moveDraft});assert.equal(movedDraft.status,200);assert.equal((await movedDraft.json()).imageChanged,true);assert.equal(linkedDraftWrites.at(-1).p_image_path,`${id}/unused.png`);assert.equal(imageWrites.length,draftWritesBefore);
+  const uploadDraft=draftForm();uploadDraft.set('image',new Blob([new Uint8Array(imageBodies.get(`caption-images/${id}/published.png`)!)],{type:'image/png'}),'draft.png');
+  assert.equal((await request(`${linkedDraftPath}/${draftId}`,{method:'PUT',headers:captionHeaders,body:uploadDraft})).status,200);assert.equal(linkedDraftWrites.at(-1).p_image_path,`${id}/published.png`);assert.equal(imageWrites.length,draftWritesBefore);
+  for(const [field,value] of [['captions','bad-json'],['captions','[]'],['captions',JSON.stringify([...draftChoices.slice(0,8),draftChoices[0]])],['style','dry'],['savedImageId','bad-id']]){const form=draftForm();form.set(field,value);assert.equal((await request(`${linkedDraftPath}/${draftId}`,{method:'PUT',headers:captionHeaders,body:form})).status,400);}
+  for(const [code,status] of [['P0002',404],['22023',400],['P0001',429],['42501',403],['XX000',502]] as const){linkedDraftError=code;const response=await request(`${linkedDraftPath}/${draftId}`,{method:'PUT',headers:captionHeaders,body:draftForm()});assert.equal(response.status,status);assert.doesNotMatch(await response.text(),/Private draft/);}linkedDraftError=null;
+  assert.equal((await request(`${linkedDraftPath}/${draftId}`,{method:'DELETE',headers:captionHeaders})).status,200);assert.equal(linkedDraftWrites.at(-1).operation,'delete');
+  linkedDraftDeleted=false;assert.equal((await request(`${linkedDraftPath}/${draftId}`,{method:'DELETE',headers:captionHeaders})).status,404);linkedDraftDeleted=true;
+  assert.equal((await request(linkedDraftPath,{method:'DELETE',headers:captionHeaders})).status,405);
   assert.equal((await request('/api/images/not-an-id/file')).status,404);
   assert.equal((await request('/api/images/99999999-9999-4999-8999-999999999999')).status,404);
   const linkedResponse=await request(`/api/images/${usedImageId}/links`);assert.equal(linkedResponse.status,200);assert.equal(linkedResponse.headers.get('cache-control'),'private, no-store');assert.ok(linkedResponse.headers.get('vary')?.split(/, */).includes('Cookie'));const linkedPage=await linkedResponse.json();assert.equal(linkedPage.total,2);assert.equal(linkedPage.records[0].content,'The post linked to this photo.');assert.equal(linkedPage.records[1].status,'Unpublished draft');assert.equal(linkedPage.records[1].captions[0],'Private draft option one');
@@ -501,6 +524,9 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const captionCallsBeforeForbidden=linkedCaptionWrites.length;
   for(const method of ['POST','PUT','DELETE'])assert.equal((await request(method==='POST'?linkedCaptionPath:`${linkedCaptionPath}/${id}`,{method,headers:captionHeaders,body:method==='DELETE'?undefined:captionForm()})).status,403);
   assert.equal(linkedCaptionWrites.length,captionCallsBeforeForbidden);
+  const draftCallsBeforeForbidden=linkedDraftWrites.length;
+  for(const method of ['POST','PUT','DELETE'])assert.equal((await request(method==='POST'?linkedDraftPath:`${linkedDraftPath}/${draftId}`,{method,headers:captionHeaders,body:method==='DELETE'?undefined:draftForm()})).status,403);
+  assert.equal(linkedDraftWrites.length,draftCallsBeforeForbidden);
   const imageWritesBeforeForbidden=imageWrites.length;
   const callsBeforeForbidden=linkedRecordCalls;
   for(const path of ['/api/images',`/api/images?uuid=${imageId}`,`/api/images/${usedImageId}`,`/api/images/${usedImageId}/file`,`/api/images/${usedImageId}/links`,'/api/saved-images',`/api/saved-images/${usedImageId}/file`])assert.equal((await request(path)).status,403);

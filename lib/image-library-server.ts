@@ -5,6 +5,7 @@ import { imageFileError, matchesImageSignature, MAX_IMAGE_BYTES, type ImageType 
 import { findDuplicateImage, storedImageMatches, uploadUniqueImage } from './image-deduplication';
 import { savedImageId, savedImagePreview } from './saved-images';
 import { linkedCaptionResponse } from './linked-captions-server';
+import { linkedDraftResponse } from './linked-drafts-server';
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
@@ -48,6 +49,8 @@ export async function imageLibraryResponse(request: Request, client: SupabaseCli
   const path = new URL(request.url).pathname, method = request.method;
   const captionMatch = path.match(/^\/api\/images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/captions(?:\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i);
   if (captionMatch) return linkedCaptionResponse(request, client, userId, captionMatch[1], captionMatch[2]);
+  const draftMatch = path.match(/^\/api\/images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/drafts(?:\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i);
+  if (draftMatch) return linkedDraftResponse(request, client, userId, draftMatch[1], draftMatch[2]);
   const match = path.match(/^\/api\/images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/(?:file|links))?$/i);
   if (match?.[2] === '/links' && method === 'GET') {
     let offset; try { offset = imageLinksOffset(new URL(request.url).searchParams); } catch (error) { throw new HttpError(400, (error as Error).message); }
