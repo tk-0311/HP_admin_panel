@@ -5,11 +5,11 @@ import type { ChainResponseStep } from '../../lib/chain-responses';
 import { failurePhaseLabels } from '../../lib/operations-diagnostics';
 
 type Run = {
-  id: string; surface: 'humor_project' | 'admin_panel'; status: 'completed' | 'failed';
+  id: string; surface: 'humor_project' | 'admin_panel' | 'prompt_studio'; status: 'completed' | 'failed';
   duration_ms: number; step_count: number; failure_phase: string | null; created_at: string;
 };
 type RunDetail = Run & { steps: ChainResponseStep[] };
-const appLabel = (surface: string) => surface === 'admin_panel' ? 'Admin Panel' : 'Humor Project';
+const appLabel = (surface: string) => surface === 'admin_panel' ? 'Admin Panel' : surface === 'prompt_studio' ? 'Prompt Studio' : 'Humor Project';
 const timestamp = (value: string) => new Date(value).toLocaleString('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
 const stepLabel = { completed: 'Response received', failed: 'Failed', not_run: 'Not run' };
 
@@ -63,7 +63,7 @@ export default function ChainResponsesPanel() {
 
   return <div className="chain-responses">
     <div className="chain-response-controls panel">
-      <label>Application<select value={surface} onChange={event => { setSurface(event.target.value); setOffset(0); }}><option value="all">Both applications</option><option value="humor_project">Humor Project</option><option value="admin_panel">Admin Panel</option></select></label>
+      <label>Application<select value={surface} onChange={event => { setSurface(event.target.value); setOffset(0); }}><option value="all">All platforms</option><option value="humor_project">Humor Project</option><option value="admin_panel">Admin Panel</option><option value="prompt_studio">Prompt Studio</option></select></label>
       <label>Chain result<select value={status} onChange={event => { setStatus(event.target.value); setOffset(0); }}><option value="all">All runs</option><option value="completed">Completed</option><option value="failed">Failed</option></select></label>
       <button type="button" className="button button-quiet" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh history</button>
     </div>

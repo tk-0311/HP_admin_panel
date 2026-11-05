@@ -68,7 +68,7 @@ async function handle(request:Request) {
   const params=new URL(request.url).searchParams;
   const surface=params.get('surface') || 'all', status=params.get('status') || 'all', offsetText=params.get('offset') || '0';
   const offset=Number(offsetText);
-  if(!['all','humor_project','admin_panel'].includes(surface) || !['all','completed','failed'].includes(status)
+  if(!['all','humor_project','admin_panel','prompt_studio'].includes(surface) || !['all','completed','failed'].includes(status)
     || !/^(0|[1-9][0-9]*)$/.test(offsetText) || !Number.isSafeInteger(offset) || offset>1000000) throw new HttpError(400,'Invalid response history filters.');
   let query=client.from('ai_caption_chain_runs').select('id,surface,status,duration_ms,step_count,failure_phase,created_at',{count:'exact'});
   if(surface!=='all') query=query.eq('surface',surface);

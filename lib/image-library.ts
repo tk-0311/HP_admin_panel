@@ -1,7 +1,7 @@
 export const IMAGE_BUCKETS = ['caption-images', 'profile-photos', 'profile pictures'] as const;
 export type ImageBucket = typeof IMAGE_BUCKETS[number];
 export type LibraryImage = { id: string; bucket: ImageBucket; name: string; size: number | null; mime: string | null; createdAt: string; updatedAt: string; references: number };
-export type ImageLinkedRecord = { kind: 'caption' | 'draft' | 'profile' | 'post'; id: string; creator: string; createdAt: string | null; status: string; content: string | null; style: string | null; captions: string[] | null; publishedId: string | null; truncated: boolean };
+export type ImageLinkedRecord = { kind: 'caption' | 'draft' | 'profile' | 'post' | 'chain_run' | 'chain_step'; position?: number | null; id: string; creator: string; createdAt: string | null; status: string; content: string | null; style: string | null; captions: string[] | null; publishedId: string | null; truncated: boolean };
 export function replacementImageUuid(value: string): string {
   const id = value.trim().replace(/\.(jpe?g|png|webp|gif)$/i, '').toLowerCase();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error('Enter an image UUID or a UUID filename.');
