@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useState,type CSSProperties,type FormEvent,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent,type MouseEvent,type ReactNode} from 'react';
 import CreateCaptionForm from './CreateCaptionForm';
 import ChainResponsesPanel from './ChainResponsesPanel';
 import SignupDomainsPanel from './SignupDomainsPanel';
@@ -20,6 +20,7 @@ function FailureLocation({context}:{context?:RecordedChainContext|null}) {
  return <div className="chain-failure-location"><strong>{failureLocation(context)}</strong>{context?.phase&&<small>{failurePhaseLabels[context.phase] || context.phase}</small>}{context?.surface&&<small>{context.surface==='admin_panel'?'Admin Panel':'Humor Project'}{context.includeImage===undefined?'':context.includeImage?' · Photo + text':' · Text only'}</small>}{context?.stepDurationMs!==undefined&&<small>Link time: {context.stepDurationMs} ms</small>}</div>;
 }
 export default function Dashboard({initialView}:{initialView?:AdminView}={}){
+ const promptStudioNotice=useRef<HTMLDialogElement>(null);
  const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
  const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
  const [operationRequests,setOperationRequests]=useState<Row[]>([]),[requestTotal,setRequestTotal]=useState(0),[requestOffset,setRequestOffset]=useState(0),[requestFilters,setRequestFilters]=useState({statusClass:'all',method:'all',route:'all',sortBy:'created_at',sortDirection:'desc'}),[requestsLoading,setRequestsLoading]=useState(false),[requestsError,setRequestsError]=useState('');
@@ -29,9 +30,10 @@ export default function Dashboard({initialView}:{initialView?:AdminView}={}){
  async function refreshOperations(window=operationsWindow){try{const data=await api(`/api/operations?window=${window}`);setOperations(data);setOperationsError('');}catch(e){setOperationsError((e as Error).message);}finally{await refreshOperationRequests(window,0);}}
  function updateRequestFilter(field:keyof typeof requestFilters,value:string){const next={...requestFilters,[field]:value};setRequestFilters(next);void refreshOperationRequests(operationsWindow,0,next);}
  function updateRequestSort(value:string){const [sortBy,sortDirection]=value.split(':');const next={...requestFilters,sortBy,sortDirection};setRequestFilters(next);void refreshOperationRequests(operationsWindow,0,next);}
+ function notifyBeforePromptStudio(event:MouseEvent<HTMLAnchorElement>){event.preventDefault();promptStudioNotice.current?.showModal();}
  useEffect(()=>{
   const sync=()=>{
-   if(['/admin','/admin/'].includes(location.pathname) && location.hash==='#prompts') {window.location.replace(PROMPT_STUDIO_URL);return false;}
+   if(['/admin','/admin/'].includes(location.pathname) && location.hash==='#prompts') {window.history.replaceState(null,'',`${location.pathname}#overview`);promptStudioNotice.current?.showModal();}
    const next=adminView(location.pathname,location.hash);
    if(next==='images' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(IMAGES_PATH);return false;}
    if(next==='prompt-responses' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(RESPONSE_HISTORY_PATH);return false;}
@@ -63,7 +65,7 @@ return <div className="app-shell">
         <a className={'nav-item'+(view==='overview'?' active':'')} href="/admin#overview"><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
         <a className={'nav-item'+(view==='media'?' active':'')} href="/admin#media"><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
         <a className={'nav-item'+(view==='images'?' active':'')} href={IMAGES_PATH}><span className="nav-icon">▣</span>Images</a>
-        <a className="nav-item" href={PROMPT_STUDIO_URL}><span className="nav-icon">✳</span>Prompt Studio ↗</a>
+        <a className="nav-item" href={PROMPT_STUDIO_URL} target="_blank" rel="noopener noreferrer" aria-label="Open Prompt Studio in a new tab" aria-haspopup="dialog" aria-controls="prompt-studio-notice" onClick={notifyBeforePromptStudio}><span className="nav-icon">✳</span>Prompt Studio ↗</a>
         <a className={'nav-item'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}><span className="nav-icon">≡</span>Chain responses</a>
         <a className={'nav-item'+(view==='models'?' active':'')} href="/admin#models" aria-label="Models"><span className="nav-icon">◇</span>Models</a>
         <a className={'nav-item'+(['people','signup-domains','whitelisted-emails'].includes(view)?' active':'')} href="/admin#people"><span className="nav-icon">♧</span>People</a>
@@ -175,7 +177,7 @@ return <div className="app-shell">
       </section>}
 
       {view==='prompt-responses' && <section id="view-prompt-responses" className="view-panel">
-        <div className="page-heading compact-heading"><div><span className="eyebrow">PROMPT STUDIO / RESPONSE HISTORY</span><h1>Chain <em>responses.</em></h1><p className="heading-sub">Follow what each model returned, one link at a time.</p></div><a className="button button-quiet" href={PROMPT_STUDIO_URL}>Open Prompt Studio ↗</a></div>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">PROMPT STUDIO / RESPONSE HISTORY</span><h1>Chain <em>responses.</em></h1><p className="heading-sub">Follow what each model returned, one link at a time.</p></div><a className="button button-quiet" href={PROMPT_STUDIO_URL} target="_blank" rel="noopener noreferrer" aria-label="Open Prompt Studio in a new tab" aria-haspopup="dialog" aria-controls="prompt-studio-notice" onClick={notifyBeforePromptStudio}>Open Prompt Studio ↗</a></div>
         <ChainResponsesPanel />
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PROMPT STUDIO · CHAIN RESPONSES</span></footer>
       </section>}
@@ -252,6 +254,16 @@ return <div className="app-shell">
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>OPERATIONS · METRICS + REQUEST HISTORY</span></footer>
       </section>
     </main>
+
+    <dialog ref={promptStudioNotice} id="prompt-studio-notice" className="model-dialog" aria-labelledby="prompt-studio-notice-title" aria-describedby="prompt-studio-notice-description">
+      <span className="eyebrow">PROMPT STUDIO</span>
+      <h2 id="prompt-studio-notice-title">Open in a new tab?</h2>
+      <p id="prompt-studio-notice-description" className="modal-description">Prompt Studio will open in a new tab. The Admin Panel will stay open here.</p>
+      <div className="form-actions">
+        <button type="button" className="button button-quiet" autoFocus onClick={()=>promptStudioNotice.current?.close()}>Cancel</button>
+        <a className="button button-dark" href={PROMPT_STUDIO_URL} target="_blank" rel="noopener noreferrer" onClick={()=>promptStudioNotice.current?.close()}>Open Prompt Studio ↗</a>
+      </div>
+    </dialog>
 
     <div className="modal-backdrop" id="media-modal-backdrop" hidden={!editing}>
       <section className="media-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
