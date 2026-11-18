@@ -1,9 +1,10 @@
+export const PROMPT_STUDIO_URL = 'https://prompt-chain-chi.vercel.app/';
 export const RESPONSE_HISTORY_PATH = '/admin/prompts/responses';
 export const SIGNUP_DOMAINS_PATH = '/admin/signup-domains';
 export const WHITELISTED_EMAILS_PATH = '/admin/whitelisted-emails';
 export const IMAGES_PATH = '/admin/images';
 export const ADMIN_VIEW_LABELS = {
-  overview: 'Overview', media: 'Generations', images: 'Images', prompts: 'Prompt Studio',
+  overview: 'Overview', media: 'Generations', images: 'Images',
   'prompt-responses': 'Chain responses', models: 'Models', people: 'People',
   signals: 'Community signals', operations: 'Operations', 'signup-domains': 'Signup domains', 'whitelisted-emails': 'Whitelisted emails',
 } as const;
@@ -20,6 +21,7 @@ export function adminView(pathname: string, hash: string): AdminView {
 
 // An explicit allowlist keeps sign-in return URLs inside the admin application.
 export function adminDestination(value: unknown): string {
+  if (value === '/admin#prompts') return value;
   if (value === IMAGES_PATH || value === `${IMAGES_PATH}/` || value === '/admin#images') return IMAGES_PATH;
   if (value === RESPONSE_HISTORY_PATH || value === `${RESPONSE_HISTORY_PATH}/` || value === '/admin#prompt-responses') return RESPONSE_HISTORY_PATH;
   if (value === SIGNUP_DOMAINS_PATH || value === `${SIGNUP_DOMAINS_PATH}/` || value === '/admin#signup-domains') return SIGNUP_DOMAINS_PATH;

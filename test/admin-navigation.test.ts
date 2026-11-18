@@ -21,9 +21,10 @@ test('the responses route resolves correctly on direct load and reload without a
 });
 
 test('other dashboard views still follow the URL, including browser back and forward', () => {
-  for (const view of ['prompts', 'media', 'models', 'overview', 'prompt-responses', 'prompts']) {
+  for (const view of ['media', 'models', 'overview', 'prompt-responses']) {
     assert.equal(adminView('/admin', `#${view}`), view);
   }
+  assert.equal(adminView('/admin', '#prompts'), 'overview');
   assert.equal(adminView('/admin', '#unknown'), 'overview');
   assert.equal(adminView('/admin', '#__proto__'), 'overview');
 });

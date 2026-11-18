@@ -285,7 +285,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.ok([...jar.keys()].some(name=>name.includes('auth-token')));
   assert.ok(jar.has('studio_admin_csrf'));
   const adminPage=await request('/admin');assert.equal(adminPage.status,200);assert.match(await adminPage.text(),/href="\/admin\/prompts\/responses"/);
-  const directResponses=await request('/admin/prompts/responses');assert.equal(directResponses.status,200);const responsesHtml=await directResponses.text();assert.match(responsesHtml,/id="view-prompt-responses"/);assert.match(responsesHtml,/<section id="view-overview"[^>]*hidden/);assert.match(responsesHtml,/href="\/admin#prompts"/);
+  const directResponses=await request('/admin/prompts/responses');assert.equal(directResponses.status,200);const responsesHtml=await directResponses.text();assert.match(responsesHtml,/id="view-prompt-responses"/);assert.match(responsesHtml,/<section id="view-overview"[^>]*hidden/);assert.match(responsesHtml,/href="https:\/\/prompt-chain-chi\.vercel\.app\/"/);
   assert.equal((await request('/admin/prompts/responses')).status,200,'a reload stays on the real subpage route');
   const responseFlow=await startSignIn('/admin/prompts/responses');assert.equal(responseFlow.next,'/admin/prompts/responses');
   const concurrentHomeFlow=await startSignIn();assert.equal(concurrentHomeFlow.next,null);

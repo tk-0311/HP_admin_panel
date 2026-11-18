@@ -1,14 +1,13 @@
 'use client';
 import {useEffect,useState,type CSSProperties,type FormEvent,type ReactNode} from 'react';
 import CreateCaptionForm from './CreateCaptionForm';
-import PromptsPanel from './PromptsPanel';
 import ChainResponsesPanel from './ChainResponsesPanel';
 import SignupDomainsPanel from './SignupDomainsPanel';
 import WhitelistedEmailsPanel from './WhitelistedEmailsPanel';
 import ModelsPanel from './ModelsPanel';
 import ImagesPanel from './ImagesPanel';
 import { failureLocation, failurePhaseLabels, type RecordedChainContext } from '../../lib/operations-diagnostics';
-import { ADMIN_VIEW_LABELS, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
+import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
 type Row=Record<string,any>;
 const labels=ADMIN_VIEW_LABELS;
 const operationsRequestPageSize=50;
@@ -32,6 +31,7 @@ export default function Dashboard({initialView}:{initialView?:AdminView}={}){
  function updateRequestSort(value:string){const [sortBy,sortDirection]=value.split(':');const next={...requestFilters,sortBy,sortDirection};setRequestFilters(next);void refreshOperationRequests(operationsWindow,0,next);}
  useEffect(()=>{
   const sync=()=>{
+   if(['/admin','/admin/'].includes(location.pathname) && location.hash==='#prompts') {window.location.replace(PROMPT_STUDIO_URL);return false;}
    const next=adminView(location.pathname,location.hash);
    if(next==='images' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(IMAGES_PATH);return false;}
    if(next==='prompt-responses' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(RESPONSE_HISTORY_PATH);return false;}
@@ -63,8 +63,8 @@ return <div className="app-shell">
         <a className={'nav-item'+(view==='overview'?' active':'')} href="/admin#overview"><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
         <a className={'nav-item'+(view==='media'?' active':'')} href="/admin#media"><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
         <a className={'nav-item'+(view==='images'?' active':'')} href={IMAGES_PATH}><span className="nav-icon">▣</span>Images</a>
-        <a className={'nav-item'+(['prompts','prompt-responses'].includes(view)?' active':'')} href="/admin#prompts"><span className="nav-icon">✳</span>Prompt Studio</a>
-        <a className={'nav-item nav-subitem'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}>Chain responses</a>
+        <a className="nav-item" href={PROMPT_STUDIO_URL}><span className="nav-icon">✳</span>Prompt Studio ↗</a>
+        <a className={'nav-item'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}><span className="nav-icon">≡</span>Chain responses</a>
         <a className={'nav-item'+(view==='models'?' active':'')} href="/admin#models" aria-label="Models"><span className="nav-icon">◇</span>Models</a>
         <a className={'nav-item'+(['people','signup-domains','whitelisted-emails'].includes(view)?' active':'')} href="/admin#people"><span className="nav-icon">♧</span>People</a>
         <a className={'nav-item nav-subitem'+(view==='signup-domains'?' active':'')} href={SIGNUP_DOMAINS_PATH}>Signup domains</a>
@@ -84,7 +84,7 @@ return <div className="app-shell">
 
     <main className="main-content">
       <header className="topbar">
-        <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span>{view==='prompt-responses'&&<><a href="/admin#prompts">Prompt Studio</a><span className="crumb-slash">/</span></>}<strong id="crumb-current">{view?labels[view]:'Loading…'}</strong></div>
+        <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong id="crumb-current">{view?labels[view]:'Loading…'}</strong></div>
         <div className="topbar-right"><span className="live-indicator"><i></i> LIVE DATA</span><span className="topbar-date" id="today-date">{new Date().toLocaleDateString("en",{weekday:"long",month:"long",day:"numeric"})}</span><div className="tiny-avatar" id="top-avatar" style={avatarStyle(profile?.avatar)}>{initials(profile?.name || "Admin")}</div></div>
       </header>
       <section id="view-overview" className="view-panel" hidden={view !== 'overview'}>
@@ -174,14 +174,8 @@ return <div className="app-shell">
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>IMAGE LIBRARY</span></footer>
       </section>}
 
-      <section id="view-prompts" className="view-panel" hidden={view !== 'prompts'}>
-        <div className="page-heading compact-heading"><div><span className="eyebrow">COMPOSE THE GENERATION FLOW</span><h1>Prompt <em>Studio.</em></h1><p className="heading-sub">Build separate prompt chains for the community and admin caption studios. Create, reorder, or disable links that pass each result to the next.</p></div><a className="button button-quiet" href={RESPONSE_HISTORY_PATH}>Read chain responses ↗</a></div>
-        <PromptsPanel csrf={csrf} />
-        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>SEPARATE GENERATION CHAINS</span></footer>
-      </section>
-
       {view==='prompt-responses' && <section id="view-prompt-responses" className="view-panel">
-        <div className="page-heading compact-heading"><div><span className="eyebrow">PROMPT STUDIO / RESPONSE HISTORY</span><h1>Chain <em>responses.</em></h1><p className="heading-sub">Follow what each model returned, one link at a time.</p></div><a className="button button-quiet" href="/admin#prompts">← Prompt Studio</a></div>
+        <div className="page-heading compact-heading"><div><span className="eyebrow">PROMPT STUDIO / RESPONSE HISTORY</span><h1>Chain <em>responses.</em></h1><p className="heading-sub">Follow what each model returned, one link at a time.</p></div><a className="button button-quiet" href={PROMPT_STUDIO_URL}>Open Prompt Studio ↗</a></div>
         <ChainResponsesPanel />
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PROMPT STUDIO · CHAIN RESPONSES</span></footer>
       </section>}
