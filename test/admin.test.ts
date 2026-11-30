@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createServer} from 'node:http';
+import {createServer,request as httpRequest} from 'node:http';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mediaPayload,isAdmin} from '../lib/validation';
 import {buildImageCaptionPrompt,imageFileError,matchesImageSignature,parseCaptionOptions,parseHumorStyle} from '../lib/caption-generation';
 import {buildCaptionStagePrompt,parseCaptionPromptChain} from '../lib/prompt-chain';
 import {modelPayload,selectModel,type ModelCatalog} from '../lib/ai-models';
+import {trustedAdminOrigin} from '../lib/auth-origin';
+
+test('OAuth request origins trust only the stable host and this Vercel deployment',()=>{
+ const configured='https://admin.example/auth/callback';
+ const deployment={VERCEL_URL:'admin-deployment-owner.vercel.app',VERCEL_BRANCH_URL:'admin-git-main-owner.vercel.app'};
+ for(const origin of ['https://admin.example',`https://${deployment.VERCEL_URL}`,`https://${deployment.VERCEL_BRANCH_URL}`]){
+  assert.equal(trustedAdminOrigin(new Request(`${origin}/auth/google`),configured,deployment),origin);
+ }
+ const internalRequest=new Request('http://127.0.0.1:4300/auth/google',{headers:{host:deployment.VERCEL_URL,'x-forwarded-host':'attacker.example'}});
+ assert.equal(trustedAdminOrigin(internalRequest,configured,deployment),`https://${deployment.VERCEL_URL}`);
+ for(const host of ['attacker.example','another-project.vercel.app',`${deployment.VERCEL_URL}.attacker.example`,`attacker.example@${deployment.VERCEL_URL}`]){
+  const request=new Request('http://127.0.0.1:4300/auth/google',{headers:{host,'x-forwarded-host':deployment.VERCEL_URL}});
+  assert.equal(trustedAdminOrigin(request,configured,deployment),null);
+ }
+ for(const value of [`https://${deployment.VERCEL_URL}`,`${deployment.VERCEL_URL}/path`,`${deployment.VERCEL_URL}@attacker.example`]){
+  assert.equal(trustedAdminOrigin(new Request(`https://${deployment.VERCEL_URL}/auth/google`),configured,{VERCEL_URL:value}),null);
+ }
+});
 
 test('model validation and selection only allow registered provider models',()=>{
  assert.deepEqual(modelPayload({name:' Flash ',model_id:' gemini-flash '}),{name:'Flash',model_id:'gemini-flash',provider:'gemini',api_base_url:null});
@@ -44,7 +62,7 @@ test('strict role authorization and caption validation',()=>{
 });
 
 test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async()=>{
- let role:unknown='admin';let mutations=0;const verifiers=new Map<string,string>();
+ let role:unknown='admin';let mutations=0;let keywordMutations=0;const verifiers=new Map<string,string>();
  const id='11111111-1111-4111-8111-111111111111';
  const model_id='22222222-2222-4222-8222-222222222222';
  let extraModelId='33333333-3333-4333-8333-333333333333';
@@ -86,6 +104,8 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   else if(path.pathname==='/auth/v1/user')data={id,email:'admin@example.com',identities:[{provider:'google'}]};
   else if(path.pathname==='/auth/v1/logout')data={};
   else if(path.pathname==='/rest/v1/profiles')data=[{user_id:id,username:'Admin',role,created_at:new Date().toISOString()}];
+  else if(path.pathname==='/rest/v1/rpc/admin_list_meme_keywords')data={keywords:[{id,name:'Academics',description:'Classes, studying, and exams.',active:true,sort_order:0,revision:1,usage_count:0,updated_at:new Date().toISOString()}],total:1};
+  else if(path.pathname==='/rest/v1/rpc/admin_save_meme_keyword'){keywordMutations++;data=id;}
   else if(path.pathname==='/rest/v1/ai_models'){
    if(req.method==='POST'){
     if(models.some(model=>model.model_id===body.model_id && model.provider===body.provider && (model.api_base_url || '')===(body.api_base_url || ''))){res.statusCode=409;data={code:'23505',message:'duplicate'};}
@@ -218,23 +238,39 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  const portProbe=createServer();portProbe.listen(0,'127.0.0.1');await once(portProbe,'listening');const port=(portProbe.address() as {port:number}).port;await new Promise<void>((resolve,reject)=>portProbe.close(e=>e?reject(e):resolve()));
  const base=`http://127.0.0.1:${port}`;
  const callbackUrl=`https://127.0.0.1:${port}/auth/callback`;
- const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,GEMINI_API_KEY:'',GEMINI_MODEL:'',AI_MODEL_ENCRYPTION_KEY:'ab'.repeat(32),PROMPT_CHAIN_URL:`http://127.0.0.1:${address.port}`},stdio:['ignore','pipe','pipe']});
+ const deploymentHost='admin-deployment-owner.vercel.app';
+ const deploymentOrigin=`https://${deploymentHost}`;
+ const child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{env:{...process.env,SUPABASE_URL:`http://127.0.0.1:${address.port}`,SUPABASE_PUBLISHABLE_KEY:'test-key',SUPABASE_CALLBACK_URL:callbackUrl,VERCEL_URL:deploymentHost,VERCEL_BRANCH_URL:'',GEMINI_API_KEY:'',GEMINI_MODEL:'',AI_MODEL_ENCRYPTION_KEY:'ab'.repeat(32),PROMPT_CHAIN_URL:`http://127.0.0.1:${address.port}`},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
  const jar=new Map<string,string>();
- const absorbCookies=(response:Response)=>{
+ const absorbCookies=(response:Response,cookieJar=jar)=>{
   for(const line of response.headers.getSetCookie()){
    const [pair,...attributes]=line.split(';');const split=pair.indexOf('=');
    if(split<1)continue;
    const name=pair.slice(0,split),value=pair.slice(split+1);
-   if(attributes.some(attribute=>attribute.trim().toLowerCase()==='max-age=0'))jar.delete(name);
-   else jar.set(name,value);
+   if(attributes.some(attribute=>attribute.trim().toLowerCase()==='max-age=0'))cookieJar.delete(name);
+   else cookieJar.set(name,value);
   }
  };
- const request=async(path:string,options:RequestInit={})=>{
+ const request=async(path:string,options:RequestInit={},cookieJar=jar)=>{
   const headers=new Headers(options.headers);
-  if(!headers.has('cookie')&&jar.size)headers.set('cookie',[...jar].map(([name,value])=>`${name}=${value}`).join('; '));
-  const response=await fetch(base+path,{redirect:'manual',...options,headers});
-  absorbCookies(response);
+  if(!headers.has('cookie')&&cookieJar.size)headers.set('cookie',[...cookieJar].map(([name,value])=>`${name}=${value}`).join('; '));
+  let response:Response;
+  if(headers.has('host')){
+   // fetch rewrites Host; raw HTTP exercises public hosts through the local test server.
+   assert.ok(options.body===undefined || typeof options.body==='string');
+   response=await new Promise<Response>((resolve,reject)=>{
+    const outgoing=httpRequest(base+path,{method:options.method || 'GET',headers:Object.fromEntries(headers)},incoming=>{
+     const chunks:Buffer[]=[];incoming.on('data',chunk=>chunks.push(Buffer.from(chunk)));incoming.on('error',reject);
+     incoming.on('end',()=>{
+      const responseHeaders=new Headers();for(let i=0;i<incoming.rawHeaders.length;i+=2)responseHeaders.append(incoming.rawHeaders[i],incoming.rawHeaders[i+1]);
+      resolve(new Response(chunks.length?Buffer.concat(chunks):null,{status:incoming.statusCode!,headers:responseHeaders}));
+     });
+    });
+    outgoing.on('error',reject);outgoing.end(options.body);
+   });
+  }else response=await fetch(base+path,{redirect:'manual',...options,headers});
+  absorbCookies(response,cookieJar);
   return response;
  };
  try {
@@ -244,12 +280,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const responsePageRedirect=await request('/admin/prompts/responses');assert.equal(responsePageRedirect.status,307);const responseLogin=new URL(responsePageRedirect.headers.get('location')!,base);assert.equal(responseLogin.pathname,'/login');assert.equal(responseLogin.searchParams.get('next'),'/admin/prompts/responses');
   const responseLoginPage=await request(responseLogin.pathname+responseLogin.search);assert.match(await responseLoginPage.text(),/href="\/auth\/google\?next=%2Fadmin%2Fprompts%2Fresponses"/);
   assert.equal((await request('/api/unknown')).status,401);
+  assert.equal((await request('/api/keywords')).status,401);
+  assert.equal((await request('/api/keyword-memes')).status,401);
   assert.equal((await request('/api/prompt-responses')).status,401);
   assert.equal((await request('/api/prompt-responses/'+id)).status,401);
   assert.equal((await request('/api/signup-domains')).status,401);
   assert.equal((await request('/api/whitelisted-emails')).status,401);
   for(const path of ['/api/images',`/api/images/${imageId}`,`/api/images/${imageId}/file`,`/api/images/${imageId}/links`,'/api/saved-images',`/api/saved-images/${imageId}/file`])assert.equal((await request(path)).status,401);
   const imagesRedirect=await request('/admin/images');assert.equal(imagesRedirect.status,307);assert.equal(new URL(imagesRedirect.headers.get('location')!,base).searchParams.get('next'),'/admin/images');
+  const keywordsRedirect=await request('/admin/keywords');assert.equal(keywordsRedirect.status,307);assert.equal(new URL(keywordsRedirect.headers.get('location')!,base).searchParams.get('next'),'/admin/keywords');
   const emailPageRedirect=await request('/admin/whitelisted-emails');assert.equal(emailPageRedirect.status,307);assert.equal(new URL(emailPageRedirect.headers.get('location')!,base).searchParams.get('next'),'/admin/whitelisted-emails');
   assert.match((await request('/auth/callback?code=bad')).headers.get('location')!,/error=oauth/);
   async function startSignIn(next?:string){
@@ -294,6 +333,31 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const badReturnFlow=await startSignIn('https://attacker.example');assert.equal(badReturnFlow.next,null);assert.match((await completeSignIn(badReturnFlow,'approved-safe-return')).callback.headers.get('location')!,/\/admin$/);
   const failedReturn=await request('/auth/callback?code=invalid&next=%2Fadmin%2Fprompts%2Fresponses');const failedLogin=new URL(failedReturn.headers.get('location')!);assert.equal(failedLogin.pathname,'/login');assert.equal(failedLogin.searchParams.get('next'),'/admin/prompts/responses');assert.equal(failedLogin.searchParams.get('error'),'oauth');
   const session=await (await request('/api/session')).json();assert.ok(session.csrfToken);assert.equal(session.profile.is_superadmin,true);assert.equal(session.profile.role,'admin');assert.equal(session.accessToken,undefined);
+  const deploymentJar=new Map<string,string>();
+  const deploymentStart=await request('/auth/google?next=%2Fadmin%2Fprompts%2Fresponses',{headers:{host:deploymentHost}},deploymentJar);
+  assert.equal(deploymentStart.status,307);
+  const deploymentAuthorize=new URL(deploymentStart.headers.get('location')!);
+  const deploymentCallback=new URL(deploymentAuthorize.searchParams.get('redirect_to')!);
+  assert.equal(deploymentCallback.origin,deploymentOrigin,'the PKCE callback must stay on the hostname that received the verifier cookie');
+  assert.equal(deploymentCallback.pathname,'/auth/callback');assert.equal(deploymentCallback.searchParams.get('next'),'/admin/prompts/responses');
+  deploymentCallback.searchParams.set('code','approved-deployment');
+  const deploymentComplete=await request(deploymentCallback.pathname+deploymentCallback.search,{headers:{host:deploymentHost}},deploymentJar);
+  assert.equal(deploymentComplete.status,307);assert.equal(new URL(deploymentComplete.headers.get('location')!).pathname,'/admin/prompts/responses');
+  assert.equal(createHash('sha256').update(verifiers.get('approved-deployment')!).digest('base64url'),deploymentAuthorize.searchParams.get('code_challenge'));
+  const deploymentSession=await (await request('/api/session',{headers:{host:deploymentHost}},deploymentJar)).json();assert.ok(deploymentSession.csrfToken);
+  const deploymentHeaders={host:deploymentHost,origin:deploymentOrigin,'X-CSRF-Token':deploymentSession.csrfToken,'Content-Type':'application/json'};
+  assert.equal((await request('/api/media',{method:'POST',headers:deploymentHeaders,body:'bad'},deploymentJar)).status,400,'same-host deployment requests pass CSRF checks before body validation');
+  assert.equal((await request('/api/media',{method:'POST',headers:{...deploymentHeaders,origin:new URL(callbackUrl).origin},body:'bad'},deploymentJar)).status,403,'a trusted but different hostname is still cross-origin');
+  assert.equal((await request('/api/media',{method:'POST',headers:{origin:deploymentOrigin,'X-CSRF-Token':session.csrfToken},body:'bad'})).status,403);
+  assert.equal((await request('/api/logout',{method:'POST',headers:deploymentHeaders},deploymentJar)).status,200);
+  assert.equal((await request('/api/session',{headers:{host:deploymentHost}},deploymentJar)).status,401);
+  const untrustedStart=await request('/auth/google',{headers:{host:'attacker.example','x-forwarded-host':deploymentHost}},new Map<string,string>());
+  assert.match(untrustedStart.headers.get('location')!,/error=oauth/);assert.equal(untrustedStart.headers.getSetCookie().length,0);
+  const keywordPage=await request('/admin/keywords');assert.equal(keywordPage.status,200);assert.match(await keywordPage.text(),/id="view-keywords"/);
+  const keywordList=await request('/api/keywords');assert.equal(keywordList.status,200);assert.equal((await keywordList.json()).keywords[0].name,'Academics');
+  const keywordBody=JSON.stringify({name:'Academics',description:'Classes, studying, and exams.',active:true});
+  assert.equal((await request('/api/keywords',{method:'POST',headers:{'Content-Type':'application/json'},body:keywordBody})).status,403);assert.equal(keywordMutations,0);
+  assert.equal((await request('/api/keywords',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrfToken},body:keywordBody})).status,201);assert.equal(keywordMutations,1);
   const dashboardResponse=await request('/api/dashboard');assert.equal(dashboardResponse.status,200);const dashboard=await dashboardResponse.json();assert.equal(dashboard.users[0].joinedAt,'2026-10-01');assert.equal(dashboard.analytics.mediaCount,media.length);
   const operationsResponse=await request('/api/operations?window=7d');assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.windowHours,168);assert.equal(operations.totals.p95Ms,25);assert.equal(operations.generations[0].model,'gemini-test');assert.equal(operations.errors[0].provider_status,429);assert.equal(operations.chainFailures[0].context.stepTitle,'Refine captions');
   const requestPageResponse=await request('/api/operations/requests?window=7d&statusClass=4xx&method=SERVER_ACTION&route=comments.create&sortBy=http_status&sortDirection=asc&offset=50');assert.equal(requestPageResponse.status,200);const requestPage=await requestPageResponse.json();assert.equal(requestPage.total,51);assert.equal(requestPage.requests[0].httpStatus,200);assert.equal(requestPage.requests[0].chainContext.stepIndex,2);assert.equal(requestPageArgs.p_window_hours,168);assert.equal(requestPageArgs.p_status_class,'4xx');assert.equal(requestPageArgs.p_method,'SERVER_ACTION');assert.equal(requestPageArgs.p_route,'comments.create');assert.equal(requestPageArgs.p_sort_by,'http_status');assert.equal(requestPageArgs.p_sort_direction,'asc');assert.equal(requestPageArgs.p_limit,50);assert.equal(requestPageArgs.p_offset,50);
@@ -533,6 +597,8 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal(imageWrites.length,imageWritesBeforeForbidden);
   const forbiddenResponses=await request('/admin/prompts/responses');assert.equal(forbiddenResponses.status,307);const forbiddenLogin=new URL(forbiddenResponses.headers.get('location')!,base);assert.equal(forbiddenLogin.pathname,'/login');assert.equal(forbiddenLogin.searchParams.get('error'),'forbidden');assert.equal(forbiddenLogin.searchParams.get('next'),'/admin/prompts/responses');
   assert.equal((await request('/api/prompt-responses')).status,403);assert.equal((await request('/api/prompt-responses/'+id)).status,403);
+  assert.equal((await request('/api/keywords')).status,403);assert.equal((await request('/api/keyword-memes')).status,403);
+  assert.equal((await request('/api/keywords',{method:'POST',headers:mutationHeaders,body:keywordBody})).status,403);assert.equal(keywordMutations,1);
   assert.equal((await request('/api/signup-domains')).status,403);assert.equal((await request('/api/signup-domains',{method:'POST',headers:mutationHeaders,body:JSON.stringify({domain:'unauthorized.edu'})})).status,403);assert.equal((await request('/api/signup-domain-policy',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({restrictSignup:true})})).status,403);assert.equal(domainMutations,5);
   assert.equal((await request('/api/whitelisted-emails')).status,403);assert.equal((await request('/api/whitelisted-emails',{method:'POST',headers:mutationHeaders,body:JSON.stringify({email:'unauthorized@example.edu'})})).status,403);assert.equal((await request('/api/whitelisted-emails/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'unauthorized@example.edu'})})).status,403);assert.equal((await request('/api/whitelisted-emails/'+id,{method:'DELETE',headers:mutationHeaders})).status,403);assert.equal(emailMutations,3);
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(saveChain)})).status,403);

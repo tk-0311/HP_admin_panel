@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
+import { KEYWORDS_PATH, RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
 
 test('the responses route resolves correctly on direct load and reload without a fragment', () => {
   assert.equal(adminView('/admin/images', '#overview'), 'images');
   assert.equal(adminView('/admin/images/', ''), 'images');
   assert.equal(adminDestination('/admin#images'), '/admin/images');
   assert.equal(adminDestination('/admin/images'), '/admin/images');
+  assert.equal(adminView(KEYWORDS_PATH, '#overview'), 'keywords');
+  assert.equal(adminView(`${KEYWORDS_PATH}/`, ''), 'keywords');
+  assert.equal(adminDestination('/admin#keywords'), KEYWORDS_PATH);
+  assert.equal(adminDestination(KEYWORDS_PATH), KEYWORDS_PATH);
   assert.equal(adminView('/admin/signup-domains', ''), 'signup-domains');
   assert.equal(adminDestination('/admin#signup-domains'), '/admin/signup-domains');
   assert.equal(adminDestination('/admin/signup-domains'), '/admin/signup-domains');
@@ -38,6 +42,9 @@ test('sign-in preserves valid admin destinations and rejects external or malform
   assert.equal(signIn.pathname, '/auth/google');
   assert.equal(signIn.searchParams.get('next'), RESPONSE_HISTORY_PATH);
   assert.equal(adminDestination('/admin#prompts'), '/admin#prompts');
+  const keywordLogin = new URL(adminLoginPath(KEYWORDS_PATH), 'https://admin.example');
+  assert.equal(keywordLogin.searchParams.get('next'), KEYWORDS_PATH);
+  assert.equal(new URL(adminSignInPath(KEYWORDS_PATH), keywordLogin.origin).searchParams.get('next'), KEYWORDS_PATH);
   for (const value of [null, undefined, ['bad'], 'https://attacker.example', '//attacker.example', '/admin/../login', '/admin#unknown', '/admin#constructor', '/admin/prompts/responses?next=https://attacker.example', 'javascript:alert(1)']) {
     assert.equal(adminDestination(value), '/admin');
     assert.equal(adminSignInPath(value), '/auth/google');

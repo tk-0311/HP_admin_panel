@@ -6,8 +6,9 @@ import SignupDomainsPanel from './SignupDomainsPanel';
 import WhitelistedEmailsPanel from './WhitelistedEmailsPanel';
 import ModelsPanel from './ModelsPanel';
 import ImagesPanel from './ImagesPanel';
+import KeywordsPanel from './KeywordsPanel';
 import { failureLocation, failurePhaseLabels, type RecordedChainContext } from '../../lib/operations-diagnostics';
-import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
+import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, KEYWORDS_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
 type Row=Record<string,any>;
 const labels=ADMIN_VIEW_LABELS;
 const operationsRequestPageSize=50;
@@ -36,6 +37,7 @@ export default function Dashboard({initialView}:{initialView?:AdminView}={}){
    if(['/admin','/admin/'].includes(location.pathname) && location.hash==='#prompts') {window.history.replaceState(null,'',`${location.pathname}#overview`);promptStudioNotice.current?.showModal();}
    const next=adminView(location.pathname,location.hash);
    if(next==='images' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(IMAGES_PATH);return false;}
+   if(next==='keywords' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(KEYWORDS_PATH);return false;}
    if(next==='prompt-responses' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(RESPONSE_HISTORY_PATH);return false;}
    if(next==='signup-domains' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(SIGNUP_DOMAINS_PATH);return false;}
    if(next==='whitelisted-emails' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(WHITELISTED_EMAILS_PATH);return false;}
@@ -65,6 +67,7 @@ return <div className="app-shell">
         <a className={'nav-item'+(view==='overview'?' active':'')} href="/admin#overview"><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
         <a className={'nav-item'+(view==='media'?' active':'')} href="/admin#media"><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
         <a className={'nav-item'+(view==='images'?' active':'')} href={IMAGES_PATH}><span className="nav-icon">▣</span>Images</a>
+        <a className={'nav-item'+(view==='keywords'?' active':'')} href={KEYWORDS_PATH}><span className="nav-icon">⌗</span>Keywords</a>
         <a className="nav-item" href={PROMPT_STUDIO_URL} target="_blank" rel="noopener noreferrer" aria-label="Open Prompt Studio in a new tab" aria-haspopup="dialog" aria-controls="prompt-studio-notice" onClick={notifyBeforePromptStudio}><span className="nav-icon">✳</span>Prompt Studio ↗</a>
         <a className={'nav-item'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}><span className="nav-icon">≡</span>Chain responses</a>
         <a className={'nav-item'+(view==='models'?' active':'')} href="/admin#models" aria-label="Models"><span className="nav-icon">◇</span>Models</a>
@@ -174,6 +177,11 @@ return <div className="app-shell">
         <div className="page-heading compact-heading"><div><span className="eyebrow">SUPABASE / IMAGE LIBRARY</span><h1>Your image <em>library.</em></h1><p className="heading-sub">Browse stored photos, upload new images, replace files, and remove images that are no longer in use.</p></div></div>
         {csrf ? <ImagesPanel csrf={csrf} /> : <p role="status">Loading image library…</p>}
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>IMAGE LIBRARY</span></footer>
+      </section>}
+
+      {view==='keywords' && <section id="view-keywords" className="view-panel">
+        {csrf ? <KeywordsPanel csrf={csrf} /> : <p role="status">Loading keywords…</p>}
+        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>KEYWORDS</span></footer>
       </section>}
 
       {view==='prompt-responses' && <section id="view-prompt-responses" className="view-panel">

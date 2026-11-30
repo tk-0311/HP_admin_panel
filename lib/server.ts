@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from 'next/navigation';
 import { adminDestination, adminLoginPath } from './admin-navigation';
+import { trustedAdminOrigin } from './auth-origin';
 import { createClient } from "./supabase";
 import { isAdmin } from "./validation";
 
@@ -77,10 +78,12 @@ export async function checkCsrf(request: Request, csrf: string) {
   const configuredOrigin = process.env.SUPABASE_CALLBACK_URL
     ? new URL(process.env.SUPABASE_CALLBACK_URL).origin
     : new URL(request.url).origin;
+  const requestOrigin = trustedAdminOrigin(request, configuredOrigin);
   const origin = request.headers.get("origin");
 
   if (
-    (origin !== null && origin !== configuredOrigin) ||
+    !requestOrigin ||
+    (origin !== null && origin !== requestOrigin) ||
     supplied.length !== expected.length ||
     stored.length !== expected.length ||
     !timingSafeEqual(supplied, expected) ||
@@ -109,6 +112,12 @@ export async function beginLogin(request: Request) {
   ) {
     throw new HttpError(503, "SUPABASE_CALLBACK_URL must be the HTTPS admin callback URL.");
   }
+
+  const requestOrigin = trustedAdminOrigin(request, parsedRedirect.origin);
+  if (!requestOrigin) {
+    throw new HttpError(400, "This hostname is not configured for admin sign-in.");
+  }
+  parsedRedirect = new URL(`${parsedRedirect.pathname}${parsedRedirect.search}`, requestOrigin);
 
   const client = await createClient();
   const next = adminDestination(new URL(request.url).searchParams.get('next'));

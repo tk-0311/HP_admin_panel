@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { uploadUniqueImage } from '../../../lib/image-deduplication';
 import { ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
 import { imageLibraryResponse } from '../../../lib/image-library-server';
+import { keywordAdminResponse } from '../../../lib/keywords-server';
 import { captionImageResponse, captionImageUrl } from '../../../lib/caption-image';
 import { NextResponse } from 'next/server';
 import { requireAdmin, checkCsrf, normalizeProfile, HttpError, logout } from '../../../lib/server';
@@ -32,6 +33,11 @@ async function handle(request:Request) {
   if(!['GET','POST','PUT','DELETE'].includes(method)) throw new HttpError(405,'Method not allowed.');
   if(method!=='GET') await checkCsrf(request,csrf);
   return await imageLibraryResponse(request,client,profile.user_id);
+ }
+ if(path==='/api/keywords' || path.startsWith('/api/keywords/') || path==='/api/keyword-memes' || path.startsWith('/api/keyword-memes/')) {
+  if(!['GET','POST','PUT','DELETE'].includes(method)) throw new HttpError(405,'Method not allowed.');
+  if(method!=='GET') await checkCsrf(request,csrf);
+  return await keywordAdminResponse(request,client);
  }
  const recordTelemetry=async(event:{route:string;method:'POST';success:boolean;httpStatus:number;durationMs:number;errorCategory?:string;providerStatus?:number;model?:string;chainContext?:ChainFailureContext})=>{
   try{

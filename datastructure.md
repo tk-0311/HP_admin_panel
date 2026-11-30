@@ -20,6 +20,7 @@ This dashboard uses the same accounts, captions, image objects, model registry, 
 | --- | --- |
 | Authorization | `profiles.user_id` and legacy `profiles.role`; admin dashboard and mutation RPCs verify the database role. |
 | Captions | Shared `ai_generations`; `admin_create_image_generation`, `admin_save_generation`, `admin_delete_generation`, and protected linked-caption RPCs. |
+| Keyword management | Admin-only `meme_keywords` catalog and generation-owned `meme_keyword_assignments`; guarded catalog/order/assignment RPCs power `/admin/keywords`. |
 | Draft/image management | Shared drafts plus Storage image catalog/link/relink RPCs; admin-linked draft RPCs preserve ownership and publication boundaries. |
 | Models | `ai_models`, `ai_model_defaults`; server-only encrypted credential handling. |
 | Chains | `get_prompt_chain_for_surface` and `save_caption_chain` operate on canonical Studio chain tables/assignments. Caption execution is centralized in Prompt Studio. |
@@ -30,14 +31,24 @@ Source entry points: [API routes](app/api/[...path]/route.ts), [authorization](l
 
 The old agent instructions referring to `captions.like_count`, `caption_votes.vote_value`, `src/types/supabase.ts`, or `npm run supabase:types` do not describe this checkout. Use the verified schema below and actual source/package scripts.
 
+## Admin keyword management — applied
+
+Activated on **2026-11-17** in shared project **`apbmaxmpvkaltywewlsh`** after the user explicitly approved applying the prepared database setup. Migration **`20261118015223_admin_meme_keywords`** applies [database/meme-keywords.sql](database/meme-keywords.sql): two tables, ten functions, indexes, admin-only RLS/grants, and the eight agreed catalog seeds. Pre-apply inspection found no keyword objects; the post-apply read-only verification is recorded in the shared snapshot and change log below.
+
+The `/admin/keywords` page uses the signed-in admin's JWT and existing CSRF checks. It manages names, AI definitions, active status, order, and individual published image-caption pair assignments through `admin_list_meme_keywords`, `admin_save_meme_keyword`, `admin_reorder_meme_keywords`, `admin_delete_meme_keyword`, `admin_list_keyword_memes`, and `admin_set_meme_keywords`. Catalog edits use revisions, ordering compares the expected full order, and pair saves compare the expected keyword set. Inactive historical associations remain readable; new associations require active keywords. Only unused keywords can be deleted.
+
+The catalog and assignment APIs are now backed by the applied setup. The browsing preview remains local to Admin. Personal search, Prompt Studio's AI response format, existing caption/draft records, and current generation/publishing behavior are unchanged. No existing-pair backfill was performed; verification found eight catalog rows and zero assignments. Future Personal/AI integration needs a separate explicit data/read contract.
+
+Application verification before activation: TypeScript, production build, all 60 Admin tests, and 48 desktop/mobile component browser checks passed using mocked services. Database activation was verified with read-only queries; no fixture-writing database tests or live manual CRUD tests were run.
+
 <!-- BEGIN SHARED SUPABASE SNAPSHOT -->
 ## Shared Supabase snapshot
 
 Verified: **2026-11-17** against project **`apbmaxmpvkaltywewlsh`** at `https://apbmaxmpvkaltywewlsh.supabase.co`.
 
-Evidence: read-only Supabase table metadata, PostgreSQL catalogs (constraints, indexes, grants, policies, function signatures, triggers), Storage bucket configuration, and applied migration history. No database writes or fixture tests were run to create this baseline.
+Evidence: read-only Supabase table metadata, PostgreSQL catalogs (constraints, indexes, grants, policies, function signatures, triggers), Storage bucket configuration, and applied migration history. The original baseline was created read-only. Following explicit user approval, migration `20261118015223_admin_meme_keywords` activated the Admin keyword setup on 2026-11-17; its resulting schema, access controls, and eight seed rows were verified read-only. No fixture-writing database tests were run.
 
-Scope: **27 application tables** (25 in `public`, 2 in `private`), **4 Storage buckets**, **82 public/private functions**. All cataloged app tables have RLS enabled. No public/private views, materialized views, or custom enum types were present. Supabase-managed Auth/Storage internals are outside the full table inventory; app-facing buckets, policies, and custom Auth triggers are included.
+Scope: **29 application tables** (27 in `public`, 2 in `private`), **4 Storage buckets**, **92 public/private functions**. All cataloged app tables have RLS enabled. No public/private views, materialized views, or custom enum types were present. Supabase-managed Auth/Storage internals are outside the full table inventory; app-facing buckets, policies, and custom Auth triggers are included.
 
 ### Relationships and lifecycle
 
@@ -45,6 +56,7 @@ Scope: **27 application tables** (25 in `public`, 2 in `private`), **4 Storage b
 - `ai_generations.id` is the published caption identity used by votes and comments. `caption_votes` has composite primary key `(user_id, generation_id)`, with `value = 1` or `-1`; `caption_comment_likes` uses `(comment_id, user_id)`. Totals come from aggregate RPCs. There is no current `captions` table or `captions.like_count` column.
 - `caption_drafts.captions` stores three options for one style or nine options for `mixed`. Application selection indexes are zero-based; PostgreSQL text arrays are one-based. `publish_caption_choice` handles that translation for owner publication; Studio uses `studio_publish_caption_draft`.
 - Publication retains the chosen caption in `ai_generations` and retires matching drafts/options. Private publication receipts preserve repeat-safe publishing and daily usage; `prompt_chain_published_media` retains chain attribution. Remaining legacy publication columns are documented because they still exist.
+- `meme_keywords` is the admin-managed broad keyword catalog. `meme_keyword_assignments` connects catalog IDs to published `ai_generations.id` pairs, so captions sharing an image can have different keywords. Deleting a generation cascades its assignments; deleting a used keyword is restricted. Account deletion clears keyword audit references without removing catalog entries or pair associations.
 - Canonical chains use `prompt_chains → prompt_chain_steps`; `prompt_chain_assignments` selects chains per app surface. Generic execution history is `prompt_chain_runs → prompt_chain_run_steps`. Caption-chain visible response history is separately stored in `ai_caption_chain_runs`.
 - `image_path` strings identify Storage object paths; these text columns are not foreign keys to `storage.objects`. Image-ID RPCs and private helpers enforce saved-image visibility and reference protection across captions, drafts, profiles, posts, and Studio media. Chain attribution IDs without a declared FK are snapshots, not enforced relationships.
 - Shared clients use the publishable key and signed-in user's session. Legacy admin access uses `profiles.role = 'admin'`; Studio access uses `profiles.is_superadmin = true`. Neither flag is an editable profile preference. Column grants, schema access, RLS, and RPC-body checks all affect effective access.
@@ -59,6 +71,8 @@ These shapes are also defined/validated in application source; JSONB column type
 - `ai_caption_chain_runs.steps`: per-step visible response objects with `index, position, title, model, modelName, provider, includeImage, status, response, durationMs`. Status is `not_run`, `completed`, or `failed`; response/model/timing fields can be null.
 - `app_telemetry_events.chain_context`: optional bounded JSON object (database limit 2,000 bytes) for diagnostic context. It is separate from prompt text, credentials, and full response bodies.
 - `ai_caption_prompt_chain_steps.model_snapshot`: optional legacy model identity snapshot. Do not treat it as the current model registry.
+- Admin keyword catalog RPC: `{keywords: [{id, name, description, active, sort_order, revision, usage_count, updated_at}], total}`, ordered by `sort_order, id`. Usage counts published-pair associations, not distinct images.
+- Admin keyword meme RPC: `{memes: [{id, caption, style, image_path, keywords: [{id, name, active}]}], total, offset, limit: 12}`, ordered newest first. The response excludes private prompts and user details. Catalog edits send an expected revision; reorder sends the expected complete catalog order; assignment updates send the expected prior keyword set. These are admin RPC contracts, not a new AI generation response or a Personal browsing API.
 
 ### Tables, columns, and constraints
 
@@ -410,6 +424,54 @@ RLS: **enabled**. Primary key: <code>user_id</code>, <code>generation_id</code>.
 - <code>caption_votes_user_id_fkey</code>: <code>FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE</code>
 - <code>caption_votes_value_check</code>: <code>CHECK (value = ANY (ARRAY['-1'::integer, 1]))</code>
 
+#### `public.meme_keyword_assignments`
+
+Admin-managed keywords for one published image-caption pair. `source = 'ai'` is reserved by the data type; this activation creates no AI assignments. The four-keyword limit is enforced by the mutation RPC, not a table CHECK.
+
+RLS: **enabled**. Primary key: <code>generation_id</code>, <code>keyword_id</code>.
+
+| Column | SQL type | Nullable | Default / generated |
+| --- | --- | --- | --- |
+| <code>generation_id</code> | <code>uuid</code> | no | — |
+| <code>keyword_id</code> | <code>uuid</code> | no | — |
+| <code>source</code> | <code>text</code> | no | <code>'admin'::text</code> |
+| <code>assigned_by</code> | <code>uuid</code> | yes | — |
+| <code>updated_at</code> | <code>timestamp with time zone</code> | no | <code>now()</code> |
+
+- <code>meme_keyword_assignments_generation_id_fkey</code>: <code>FOREIGN KEY (generation_id) REFERENCES public.ai_generations(id) ON DELETE CASCADE</code>
+- <code>meme_keyword_assignments_keyword_id_fkey</code>: <code>FOREIGN KEY (keyword_id) REFERENCES public.meme_keywords(id) ON DELETE RESTRICT</code>
+- <code>meme_keyword_assignments_assigned_by_fkey</code>: <code>FOREIGN KEY (assigned_by) REFERENCES auth.users(id) ON DELETE SET NULL</code>
+- <code>meme_keyword_assignments_pkey</code>: <code>PRIMARY KEY (generation_id, keyword_id)</code>
+- <code>meme_keyword_assignments_source_check</code>: <code>CHECK (source IN ('admin', 'ai'))</code>
+
+#### `public.meme_keywords`
+
+Broad keyword catalog with stable UUID identities, an AI definition in `description`, active status, display order, and optimistic edit revisions. This feature exposes the catalog only to authenticated admins; it does not yet provide a Personal or AI read contract.
+
+RLS: **enabled**. Primary key: <code>id</code>.
+
+| Column | SQL type | Nullable | Default / generated |
+| --- | --- | --- | --- |
+| <code>id</code> | <code>uuid</code> | no | <code>gen_random_uuid()</code> |
+| <code>name</code> | <code>text</code> | no | — |
+| <code>description</code> | <code>text</code> | no | — |
+| <code>active</code> | <code>boolean</code> | no | <code>true</code> |
+| <code>sort_order</code> | <code>integer</code> | no | — |
+| <code>revision</code> | <code>integer</code> | no | <code>1</code> |
+| <code>created_at</code> | <code>timestamp with time zone</code> | no | <code>now()</code> |
+| <code>updated_at</code> | <code>timestamp with time zone</code> | no | <code>now()</code> |
+| <code>created_by</code> | <code>uuid</code> | yes | — |
+| <code>updated_by</code> | <code>uuid</code> | yes | — |
+
+- <code>meme_keywords_pkey</code>: <code>PRIMARY KEY (id)</code>
+- <code>meme_keywords_name_check</code>: <code>CHECK (char_length(name) BETWEEN 1 AND 32 AND name = btrim(name) AND name = regexp_replace(name, '\s+', ' ', 'g'))</code>
+- <code>meme_keywords_description_check</code>: <code>CHECK (char_length(description) BETWEEN 1 AND 220 AND description = btrim(description))</code>
+- <code>meme_keywords_sort_order_check</code>: <code>CHECK (sort_order BETWEEN 0 AND 1000000)</code>
+- <code>meme_keywords_revision_check</code>: <code>CHECK (revision &gt; 0)</code>
+- <code>meme_keywords_created_by_fkey</code>: <code>FOREIGN KEY (created_by) REFERENCES auth.users(id) ON DELETE SET NULL</code>
+- <code>meme_keywords_updated_by_fkey</code>: <code>FOREIGN KEY (updated_by) REFERENCES auth.users(id) ON DELETE SET NULL</code>
+- Case-insensitive name uniqueness is enforced by the <code>meme_keywords_name_unique</code> index on <code>lower(name)</code>.
+
 #### `public.posts`
 
 Legacy community posts retained for compatibility and shared image reference checks.
@@ -717,6 +779,14 @@ Includes primary-key/unique backing indexes and partial-index predicates.
 - <code>CREATE INDEX caption_drafts_user_created_idx ON public.caption_drafts USING btree (user_id, created_at DESC)</code>
 - <code>CREATE INDEX caption_votes_generation_id_idx ON public.caption_votes USING btree (generation_id)</code>
 - <code>CREATE UNIQUE INDEX caption_votes_pkey ON public.caption_votes USING btree (user_id, generation_id)</code>
+- <code>CREATE UNIQUE INDEX meme_keyword_assignments_pkey ON public.meme_keyword_assignments USING btree (generation_id, keyword_id)</code>
+- <code>CREATE INDEX meme_keyword_assignments_keyword_idx ON public.meme_keyword_assignments USING btree (keyword_id, generation_id)</code>
+- <code>CREATE INDEX meme_keyword_assignments_assigned_by_idx ON public.meme_keyword_assignments USING btree (assigned_by) WHERE (assigned_by IS NOT NULL)</code>
+- <code>CREATE UNIQUE INDEX meme_keywords_pkey ON public.meme_keywords USING btree (id)</code>
+- <code>CREATE UNIQUE INDEX meme_keywords_name_unique ON public.meme_keywords USING btree (lower(name))</code>
+- <code>CREATE INDEX meme_keywords_sort_order_idx ON public.meme_keywords USING btree (sort_order, id)</code>
+- <code>CREATE INDEX meme_keywords_created_by_idx ON public.meme_keywords USING btree (created_by) WHERE (created_by IS NOT NULL)</code>
+- <code>CREATE INDEX meme_keywords_updated_by_idx ON public.meme_keywords USING btree (updated_by) WHERE (updated_by IS NOT NULL)</code>
 - <code>CREATE UNIQUE INDEX "Post_pkey" ON public.posts USING btree (id)</code>
 - <code>CREATE UNIQUE INDEX profiles_pkey ON public.profiles USING btree (user_id)</code>
 - <code>CREATE INDEX prompt_chain_assignments_chain_idx ON public.prompt_chain_assignments USING btree (chain_id)</code>
@@ -771,6 +841,8 @@ Grants allow operations; RLS and function checks still decide which rows are acc
 | <code>public.caption_comments</code> | — | — |
 | <code>public.caption_drafts</code> | — | SELECT |
 | <code>public.caption_votes</code> | — | SELECT, INSERT, DELETE |
+| <code>public.meme_keyword_assignments</code> | — | SELECT |
+| <code>public.meme_keywords</code> | — | SELECT |
 | <code>public.posts</code> | — | SELECT |
 | <code>public.profiles</code> | — | — |
 | <code>public.prompt_chain_assignments</code> | — | SELECT, INSERT, UPDATE, DELETE |
@@ -844,6 +916,8 @@ Policies below are the exact catalog predicates. Permissive policies combine wit
 
 | Table | Policy / mode | Operation / roles | USING | WITH CHECK |
 | --- | --- | --- | --- | --- |
+| <code>public.meme_keyword_assignments</code> | <code>meme_keyword_assignments_admin_read</code> / PERMISSIVE | SELECT / <code>authenticated</code> | <code>((( SELECT auth.uid() AS uid) IS NOT NULL) AND ( SELECT is_admin() AS is_admin))</code> | — |
+| <code>public.meme_keywords</code> | <code>meme_keywords_admin_read</code> / PERMISSIVE | SELECT / <code>authenticated</code> | <code>((( SELECT auth.uid() AS uid) IS NOT NULL) AND ( SELECT is_admin() AS is_admin))</code> | — |
 | <code>private.saved_image_grants</code> | <code>saved_image_grants_admin</code> / PERMISSIVE | ALL / <code>authenticated</code> | <code>( SELECT is_admin() AS is_admin)</code> | <code>( SELECT is_admin() AS is_admin)</code> |
 | <code>public.ai_caption_chain_runs</code> | <code>ai_caption_chain_runs_admin_read</code> / PERMISSIVE | SELECT / <code>authenticated</code> | <code>(( SELECT is_admin() AS is_admin) AND (surface &lt;&gt; 'prompt_studio'::text))</code> | — |
 | <code>public.ai_caption_chain_runs</code> | <code>caption_responses_prompt_studio_read</code> / PERMISSIVE | SELECT / <code>authenticated</code> | <code>( SELECT prompt_studio_is_superadmin() AS prompt_studio_is_superadmin)</code> | — |
@@ -925,6 +999,16 @@ All public/private functions are listed, including trigger functions and legacy 
 
 | Function (identity arguments) | Returns | Security | EXECUTE granted to |
 | --- | --- | --- | --- |
+| <code>private.admin_delete_meme_keyword(p_id uuid, p_expected_revision integer)</code> | <code>boolean</code> | definer | authenticated |
+| <code>private.admin_reorder_meme_keywords(p_ids uuid[], p_expected_ids uuid[])</code> | <code>boolean</code> | definer | authenticated |
+| <code>private.admin_save_meme_keyword(p_id uuid, p_name text, p_description text, p_active boolean, p_expected_revision integer)</code> | <code>uuid</code> | definer | authenticated |
+| <code>private.admin_set_meme_keywords(p_generation_id uuid, p_keyword_ids uuid[], p_expected_keyword_ids uuid[])</code> | <code>boolean</code> | definer | authenticated |
+| <code>public.admin_delete_meme_keyword(p_id uuid, p_expected_revision integer)</code> | <code>boolean</code> | invoker | authenticated |
+| <code>public.admin_reorder_meme_keywords(p_ids uuid[], p_expected_ids uuid[])</code> | <code>boolean</code> | invoker | authenticated |
+| <code>public.admin_save_meme_keyword(p_id uuid, p_name text, p_description text, p_active boolean, p_expected_revision integer)</code> | <code>uuid</code> | invoker | authenticated |
+| <code>public.admin_set_meme_keywords(p_generation_id uuid, p_keyword_ids uuid[], p_expected_keyword_ids uuid[])</code> | <code>boolean</code> | invoker | authenticated |
+| <code>public.admin_list_keyword_memes(p_keyword_id uuid, p_offset integer)</code> | <code>jsonb</code> | invoker | authenticated |
+| <code>public.admin_list_meme_keywords()</code> | <code>jsonb</code> | invoker | authenticated |
 | <code>private.admin_delete_linked_caption(p_image_id uuid, p_caption_id uuid)</code> | <code>boolean</code> | definer | authenticated |
 | <code>private.admin_delete_linked_draft(p_image_id uuid, p_draft_id uuid)</code> | <code>boolean</code> | definer | authenticated |
 | <code>private.admin_image_linked_records(p_image_id uuid, p_offset integer)</code> | <code>jsonb</code> | definer | authenticated |
@@ -1008,6 +1092,33 @@ All public/private functions are listed, including trigger functions and legacy 
 | <code>public.update_prompt_chain_run(p_id uuid, p_revision integer, p_name text, p_input text, p_notes text)</code> | <code>uuid</code> | invoker | authenticated |
 | <code>public.valid_caption_draft_options(options text[])</code> | <code>boolean</code> | invoker | authenticated |
 
+### Keyword catalog seed and mutation contract
+
+Applied reference: **`20261118015223_admin_meme_keywords`**; execution date **2026-11-17 America/New_York** (**2026-11-18 UTC**). The user approved applying the prepared setup to the current shared project `apbmaxmpvkaltywewlsh`; this scope covered the two tables, ten functions, related indexes/access controls, and eight seed catalog labels only.
+
+The approved activation seeds only the catalog below, with `active = true`, `revision = 1`, and null initial audit-user references. Read-only verification found eight catalog entries and zero pair assignments after migration. Existing captions, drafts, images, and AI contracts were not backfilled or changed.
+
+| Order | Keyword | AI definition |
+| --- | --- | --- |
+| 0 | Academics | Classes, studying, exams, and assignments. |
+| 1 | Campus life | Dorms, clubs, and the everyday campus experience. |
+| 2 | Food & drink | Meals, coffee, cooking, and dining. |
+| 3 | Transportation | Subways, commuting, traffic, and getting around. |
+| 4 | Relationships | Friends, dating, family, and social connections. |
+| 5 | Work | Jobs, internships, meetings, and workplace life. |
+| 6 | Money | Budgets, spending, saving, and the cost of living. |
+| 7 | Everyday life | Daily routines, small frustrations, and familiar moments. |
+
+- Every keyword operation requires a non-null `auth.uid()` and `public.is_admin()`. New functions use an empty `search_path`; only the four private mutation functions are SECURITY DEFINER. The public mutation RPCs are SECURITY INVOKER wrappers. Both read RPCs are STABLE SECURITY INVOKER and obey table RLS. Public/anon execution is revoked; authenticated execution remains guarded by the function body. Existing authenticated `USAGE` on `private` is unchanged.
+- Both keyword tables grant authenticated SELECT under admin-only policies, with no anon access or direct client INSERT/UPDATE/DELETE grants. Database writes use the guarded mutation RPCs. No new triggers, Auth/Storage changes, or service-role requirement are introduced.
+- `admin_list_meme_keywords()` returns the complete ordered catalog and per-keyword published-pair usage counts. `admin_list_keyword_memes()` accepts null for all published pairs or a catalog UUID (including an inactive historical keyword); offset is 0–1,000,000 and pages contain at most 12 pairs.
+- `admin_save_meme_keyword()` creates when `p_id` and expected revision are null; otherwise it locks the row and compares the expected revision before editing. Names are trimmed and whitespace-normalized, definitions are trimmed, case-insensitive duplicate names are rejected, and the catalog is capped at 500 entries. Edits increment `revision` and update audit fields.
+- `admin_reorder_meme_keywords()` compares the expected complete order, requires every catalog UUID exactly once, and writes zero-based order positions. Moved entries receive a new revision and audit timestamp. `admin_delete_meme_keyword()` compares the expected revision and deletes only an unused keyword; used entries must be deactivated.
+- `admin_set_meme_keywords()` compares the expected prior assignment set for a published generation before replacing it with zero to four distinct catalog UUIDs. New assignments require active keywords; already-associated inactive keywords may be retained or removed. Saved associations record `source = 'admin'` and the acting admin. Tags on another generation remain independent even when the image is shared.
+- All four mutation helpers take the same catalog advisory transaction lock before row locks. Stale revision/order/set comparisons raise SQLSTATE `40001`; invalid input uses `22023`, missing records `P0002`, non-admin access `42501`, and attempted deletion of a used keyword `23503`.
+
+Read-only activation checks: under an authenticated admin JWT context, the catalog returned all eight entries, published-pair browsing returned 41 existing memes with a 12-item first page, all usage counts were zero, and the first keyword filter returned no pairs. Under authenticated non-admin synthetic claims, both listing RPCs raised `42501` and direct RLS-filtered reads exposed zero rows from either new table. These transactions used `BEGIN READ ONLY` and were rolled back without mutations. Security-advisor finding identities were unchanged (36 before/36 after), with no keyword-related findings.
+
 ### Application and Auth triggers
 
 These are observed trigger definitions. Built-in Supabase Storage lifecycle/protection triggers are managed platform internals and omitted here. Do not remove or reconcile triggers solely from older SQL files.
@@ -1079,12 +1190,14 @@ Live history is shown for provenance. Some older local SQL filenames/version tim
 | <code>20261105191201</code> | <code>publish_shared_drafts_from_prompt_studio</code> |
 | <code>20261105194242</code> | <code>consume_drafts_after_publication_across_apps</code> |
 | <code>20261105194243</code> | <code>manage_general_chain_run_metadata_and_deletion</code> |
+| <code>20261118015223</code> | <code>admin_meme_keywords</code> |
 
 ### Change log
 
 | Date | Change | Verification |
 | --- | --- | --- |
 | 2026-11-17 | Created the shared documentation baseline. No schema, data, Auth, or Storage changes were made. | Read-only metadata from project `apbmaxmpvkaltywewlsh`; latest applied migration `20261105194243_manage_general_chain_run_metadata_and_deletion`. |
+| 2026-11-17 | Applied the user-approved prepared Admin keyword setup to shared project `apbmaxmpvkaltywewlsh` (current shared environment): `meme_keywords`, `meme_keyword_assignments`, eight catalog seed rows, ten functions, indexes, admin-only RLS/grants. Migration `20261118015223_admin_meme_keywords`; source `HP_admin_panel/database/meme-keywords.sql`. Approval scope was this prepared setup only; no existing-pair backfill or AI/Personal integration. | Read-only post-apply metadata verified 29 app tables (27 public, 2 private), RLS enabled on all 29, 92 public/private functions, the new columns/keys/delete actions/indexes/policies/grants/function security and signatures, eight seeded keywords in order, zero assignments, and the applied migration record. Storage remains four buckets; no fixture-writing tests or additional data mutations were run. |
 
 For a subsequent authorized database change, add a dated entry with the target environment, approval scope, migration/change reference, affected objects/apps, and read-only verification result. Record proposed work separately until applied.
 
