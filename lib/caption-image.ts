@@ -6,6 +6,16 @@ export function captionImageUrl(id: string): string {
   return `/api/caption-images/${encodeURIComponent(id)}`;
 }
 
+export function publicTemplateImageUrl(imagePath: string): string | null {
+  return /^https:\/\/i\.imgflip\.com\/[a-z0-9]+\.(?:jpg|png|webp)$/.test(imagePath)
+    ? imagePath
+    : null;
+}
+
+export function captionImageSource(id: string, imagePath: string): string {
+  return publicTemplateImageUrl(imagePath) ?? captionImageUrl(id);
+}
+
 // Resolve by a published caption ID, never by a client-supplied storage path.
 // The caller's normal RLS and storage permissions still apply.
 export async function captionImageResponse(client: SupabaseClient, id: string): Promise<Response> {

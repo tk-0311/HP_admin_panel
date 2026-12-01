@@ -27,6 +27,24 @@ function fixture(result: unknown = { keywords: [keyword], total: 1 }, error?: { 
   });
   return { client, calls };
 }
+function assignmentFixture(result: unknown = [{ keyword_id: id }], error?: { code: string; message?: string }) {
+  const calls: { method: string; select: string | null; generationId: string | null }[] = [];
+  const client = createClient('https://project.supabase.co', 'test-key', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, '/rest/v1/meme_keyword_assignments');
+      calls.push({
+        method: init?.method ?? 'GET',
+        select: url.searchParams.get('select'),
+        generationId: url.searchParams.get('generation_id'),
+      });
+      if (error) return Response.json(error, { status: 400 });
+      return Response.json(result);
+    } },
+  });
+  return { client, calls };
+}
 function request(path: string, method = 'GET', data?: unknown) {
   return new Request(`https://admin.example${path}`, { method, ...(data === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
 }
@@ -81,6 +99,18 @@ test('meme pagination resolves image URLs by published ID and never exposes path
   assert.deepEqual(linked.calls[0].body, { p_keyword_id: id, p_offset: 24 });
 });
 
+test('generation editor reads only the selected meme assignment IDs', async () => {
+  const f = assignmentFixture([{ keyword_id: id }, { keyword_id: other }]);
+  const response = await keywordAdminResponse(request(`/api/keyword-memes/${third}`), f.client);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { generation_id: third, keyword_ids: [id, other] });
+  assert.deepEqual(f.calls, [{ method: 'GET', select: 'keyword_id', generationId: `eq.${third}` }]);
+
+  const denied = await keywordAdminResponse(request(`/api/keyword-memes/${third}`), assignmentFixture(null, { code: '42501', message: 'private table details' }).client);
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /private table details/);
+});
+
 test('create, rename/deactivate, and delete send bounded fields and revision checks to separate RPCs', async () => {
   const create = fixture(id);
   assert.equal((await keywordAdminResponse(request('/api/keywords', 'POST', { name: ' Work ', description: ' Jobs ', active: true }), create.client)).status, 201);
@@ -125,7 +155,8 @@ test('invalid routes, filters, and mutation bodies fail before any RPC', async (
   const invalid = [
     request('/api/keywords?search=ignored'), request('/api/keywords/bad', 'DELETE', { revision: 1 }),
     request('/api/keywords/reorder', 'GET'), request(`/api/keywords/${id}/memes?keywordId=${other}`),
-    request('/api/keyword-memes?offset=01'), request(`/api/keyword-memes/${id}`, 'PUT', { keyword_ids: [id] }),
+    request('/api/keyword-memes?offset=01'), request(`/api/keyword-memes/${id}?unexpected=true`),
+    request(`/api/keyword-memes/${id}`, 'POST'), request(`/api/keyword-memes/${id}`, 'PUT', { keyword_ids: [id] }),
     request(`/api/keywords/${id}`, 'PUT', { name: 'Study', description: 'Notes', active: true }),
     request('/api/keywords', 'POST', { name: 'Study', description: 'Notes', active: true, role: 'admin' }),
     new Request('https://admin.example/api/keywords', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' }),

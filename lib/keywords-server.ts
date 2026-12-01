@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { captionImageUrl } from './caption-image';
+import { captionImageSource } from './caption-image';
 import {
   KEYWORD_CATALOG_LIMIT, KEYWORD_MEME_PAGE_SIZE, KeywordInputError,
   keywordDeletePayload, keywordId, keywordMemeQuery, keywordPayload, keywordReorderPayload, memeKeywordPayload,
@@ -61,8 +61,7 @@ function memePage(value: unknown, offset: number): KeywordMemePage {
     const row = record(value), id = serviceId(row.id);
     if (!Array.isArray(row.keywords)) throw new Error('Invalid keyword service response');
     const imagePath = typeof row.image_path === 'string' ? row.image_path : '';
-    const publicTemplate = /^https:\/\/i\.imgflip\.com\/[a-z0-9]+\.(?:jpg|png|webp)$/.test(imagePath);
-    return { id, caption: text(row.caption), style: text(row.style), image_url: imagePath ? (publicTemplate ? imagePath : captionImageUrl(id)) : null, keywords: row.keywords.map(tag) };
+    return { id, caption: text(row.caption), style: text(row.style), image_url: imagePath ? captionImageSource(id, imagePath) : null, keywords: row.keywords.map(tag) };
   });
   return { memes, total: number(result.total), offset, limit: KEYWORD_MEME_PAGE_SIZE };
 }
@@ -91,7 +90,7 @@ function noQuery(url: URL) {
 
 // The parent route verifies the admin session and CSRF/Origin before calling this handler.
 // Every RPC also verifies the current signed-in user's database admin role.
-export async function keywordAdminResponse(request: Request, client: Pick<SupabaseClient, 'rpc'>): Promise<Response> {
+export async function keywordAdminResponse(request: Request, client: Pick<SupabaseClient, 'rpc' | 'from'>): Promise<Response> {
   try {
     const url = new URL(request.url), path = url.pathname, method = request.method;
     if (path === '/api/keywords' && method === 'GET') {
@@ -152,9 +151,21 @@ export async function keywordAdminResponse(request: Request, client: Pick<Supaba
     }
     const memeMatch = path.match(/^\/api\/keyword-memes\/([^/]+)$/);
     if (memeMatch) {
-      if (method !== 'PUT') return json({ error: 'Method not allowed.' }, 405);
+      const id = keywordId(memeMatch[1]);
       noQuery(url);
-      const id = keywordId(memeMatch[1]), input = memeKeywordPayload(await body(request));
+      if (method === 'GET') {
+        const { data, error } = await client
+          .from('meme_keyword_assignments')
+          .select('keyword_id')
+          .eq('generation_id', id);
+        if (error) {
+          console.error('[admin-keywords] Assignment read failed:', error.code);
+          return rpcError(error);
+        }
+        return json({ generation_id: id, keyword_ids: (data ?? []).map(row => serviceId(row.keyword_id)) });
+      }
+      if (method !== 'PUT') return json({ error: 'Method not allowed.' }, 405);
+      const input = memeKeywordPayload(await body(request));
       const { data, error } = await client.rpc('admin_set_meme_keywords', { p_generation_id: id, p_keyword_ids: input.keyword_ids, p_expected_keyword_ids: input.expected_keyword_ids });
       if (error) return rpcError(error);
       if (data !== true) return json({ error: 'This meme no longer exists. Reload the list.' }, 404);

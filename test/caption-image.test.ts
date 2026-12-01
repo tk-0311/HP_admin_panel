@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createClient } from '@supabase/supabase-js';
-import { captionImageResponse, captionImageUrl } from '../lib/caption-image';
+import { captionImageResponse, captionImageSource, captionImageUrl, publicTemplateImageUrl } from '../lib/caption-image';
 
 const id = '11111111-1111-4111-8111-111111111111';
+
+test('public template images use the allowlisted Imgflip URL and private images use the signed route', () => {
+  const template = 'https://i.imgflip.com/2fm6x.jpg';
+  assert.equal(publicTemplateImageUrl(template), template);
+  assert.equal(captionImageSource(id, template), template);
+  assert.equal(publicTemplateImageUrl('https://i.imgflip.com.evil.example/2fm6x.jpg'), null);
+  assert.equal(publicTemplateImageUrl('https://i.imgflip.com/2fm6x.jpg?redirect=example.com'), null);
+  assert.equal(captionImageSource(id, 'owner/photo.jpg'), captionImageUrl(id));
+});
+
 function fixture({ missing = false, signFailure = false, queryFailure = false } = {}) {
   let queries = 0;
   let signs = 0;

@@ -3,7 +3,7 @@ import { uploadUniqueImage } from '../../../lib/image-deduplication';
 import { ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
 import { imageLibraryResponse } from '../../../lib/image-library-server';
 import { keywordAdminResponse } from '../../../lib/keywords-server';
-import { captionImageResponse, captionImageUrl } from '../../../lib/caption-image';
+import { captionImageResponse, captionImageSource } from '../../../lib/caption-image';
 import { NextResponse } from 'next/server';
 import { requireAdmin, checkCsrf, normalizeProfile, HttpError, logout } from '../../../lib/server';
 import { mediaPayload } from '../../../lib/validation';
@@ -163,7 +163,7 @@ async function handle(request:Request) {
    const imageById=new Map((images || []).map((image:Record<string,unknown>)=>[image.id,image.image_path]));
    media=dashboard.media.map((item:Record<string,unknown>)=>{
     const imagePath=imageById.get(item.id);
-    return {...item,imageUrl:typeof imagePath==='string'?captionImageUrl(String(item.id)):''};
+    return {...item,imageUrl:typeof imagePath==='string' && imagePath?captionImageSource(String(item.id),imagePath):''};
    });
   }
   return json({

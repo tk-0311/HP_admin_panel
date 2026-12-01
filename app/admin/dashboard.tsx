@@ -7,6 +7,7 @@ import WhitelistedEmailsPanel from './WhitelistedEmailsPanel';
 import ModelsPanel from './ModelsPanel';
 import ImagesPanel from './ImagesPanel';
 import KeywordsPanel from './KeywordsPanel';
+import GenerationKeywordsEditor from './GenerationKeywordsEditor';
 import { failureLocation, failurePhaseLabels, type RecordedChainContext } from '../../lib/operations-diagnostics';
 import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, KEYWORDS_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
 type Row=Record<string,any>;
@@ -22,7 +23,7 @@ function FailureLocation({context}:{context?:RecordedChainContext|null}) {
 }
 export default function Dashboard({initialView}:{initialView?:AdminView}={}){
  const promptStudioNotice=useRef<HTMLDialogElement>(null);
- const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
+ const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[keywordEditing,setKeywordEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
  const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
  const [operationRequests,setOperationRequests]=useState<Row[]>([]),[requestTotal,setRequestTotal]=useState(0),[requestOffset,setRequestOffset]=useState(0),[requestFilters,setRequestFilters]=useState({statusClass:'all',method:'all',route:'all',sortBy:'created_at',sortDirection:'desc'}),[requestsLoading,setRequestsLoading]=useState(false),[requestsError,setRequestsError]=useState('');
  async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign(adminLoginPath(adminDestination(`${location.pathname}${location.hash}`),'forbidden'));throw new Error(body.error || 'Request failed.');}return body;}
@@ -169,7 +170,7 @@ return <div className="app-shell">
       <section id="view-media" className="view-panel" hidden={view !== 'media'}>
         <div className="page-heading compact-heading"><div><span className="eyebrow">THE WORK, IN PROGRESS</span><h1>Generations <em>library.</em></h1><p className="heading-sub">The latest 500 captions from your community.</p></div><button className="button button-dark" onClick={()=>setEditing({})}><span>＋</span> New generation</button></div>
         <div className="toolbar panel"><div className="search-box"><span>⌕</span><input id="media-search" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} type="search" placeholder="Find a caption…" aria-label="Search captions" /></div><div className="toolbar-right"><select id="media-status-filter" value={status} onChange={e=>setStatus(e.target.value)} aria-label="Filter by status"><option value="All">All captions</option><option>Published</option></select><span className="result-count" id="media-count">{filteredMedia.length} captions</span></div></div>
-        <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span className="media-vote-totals"><span>↑ {item.likes} likes</span><span>↓ {item.dislikes} dislikes</span><span>★ {Number(item.rating).toFixed(1)}</span></span></div></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
+        <div id="media-grid" className="media-grid">{filteredMedia.map(item=><article className="media-card" key={item.id}><Art item={item}><span className="media-type">{item.type}</span><div className="media-actions"><button onClick={()=>setEditing(item)} aria-label={"Edit "+item.title}>✎</button><button onClick={()=>remove(item)} aria-label={"Delete "+item.title}>×</button></div></Art><div className="media-card-body"><div className="media-card-title"><h3>{item.title}</h3><span className={"status-pill status-"+item.status.toLowerCase().replaceAll(" ","-")}>{item.status}</span></div><div className="media-creator"><span className="creator-initial">{initials(item.creator)}</span>{item.creator} · {item.model}</div><div className="media-card-bottom"><span>{date(item.createdAt)}</span><span className="media-vote-totals"><span>↑ {item.likes} likes</span><span>↓ {item.dislikes} dislikes</span><span>★ {Number(item.rating).toFixed(1)}</span></span></div><button type="button" className="media-keyword-edit" onClick={()=>setKeywordEditing(item)}>Manage keywords</button></div></article>)}{!filteredMedia.length && <div className="empty-state">No generations match that search. Try another phrase.</div>}</div>
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>MADE FOR MAKING.</span></footer>
       </section>
 
@@ -292,5 +293,11 @@ return <div className="app-shell">
         </form>}
       </section>
     </div>
+    {keywordEditing && <GenerationKeywordsEditor
+      generation={{ id: String(keywordEditing.id), title: String(keywordEditing.title || 'Untitled meme') }}
+      csrf={csrf}
+      onClose={()=>setKeywordEditing(null)}
+      onSaved={()=>{setKeywordEditing(null);setMessage('Keywords saved for this meme.');}}
+    />}
     <div className={"toast"+(message?" visible":"")} id="toast" role="status" aria-live="polite">{message}</div>
     </div>;}

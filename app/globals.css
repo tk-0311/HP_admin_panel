@@ -203,6 +203,22 @@ h1 em,h2 em { font-family: var(--serif); font-weight: 500; }
 .media-vote-totals { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
 .media-vote-totals span { padding: 4px 6px; border: 1px solid #d5e6a1; border-radius: 999px; background: #edf5d7; color: #34471b; font-weight: 600; white-space: nowrap; }
 .media-vote-totals span:nth-child(2) { border-color: #e1e3de; background: #f3f4f1; color: #555b52; }
+.media-keyword-edit { width: 100%; margin-top: 10px; padding: 7px 9px; border: 1px solid #e1e5d9; border-radius: 5px; background: #f7f8f3; color: #53683d; font: 600 9px var(--sans); cursor: pointer; }
+.media-keyword-edit:hover { background: #edf3e6; }
+.generation-keyword-dialog { width: min(480px,calc(100vw - 32px)); max-height: 90vh; overflow: auto; margin: auto; border: 1px solid var(--line); border-radius: 14px; padding: 25px; color: var(--ink); background: var(--white); box-shadow: 0 24px 90px #18231733; }
+.generation-keyword-dialog::backdrop { background: #18231788; }
+.generation-keyword-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.generation-keyword-heading h2 { margin: 8px 0 0; font-size: 23px; font-weight: 500; }
+.generation-keyword-heading .icon-button { flex: 0 0 auto; }
+.generation-keyword-caption { margin: 0 0 12px; padding: 10px; border-radius: 6px; background: #f7f8f3; color: #30362e; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.generation-keyword-count { margin: 0; color: #737c6e; font-size: 10px; }
+.generation-keyword-options { display: grid; gap: 7px; max-height: min(42vh,360px); overflow: auto; margin: 12px 0; padding: 0; border: 0; }
+.generation-keyword-option { display: flex; align-items: center; gap: 9px; min-height: 37px; padding: 8px 10px; border: 1px solid #e5e7df; border-radius: 6px; color: #30362e; font-size: 11px; cursor: pointer; }
+.generation-keyword-option:has(input:checked) { border-color: #879c6c; background: #f3f6ee; }
+.generation-keyword-option input { width: 16px; height: 16px; margin: 0; accent-color: #53683d; }
+.generation-keyword-option input:disabled { cursor: not-allowed; }
+.generation-keyword-dialog .form-error { margin: 10px 0; font-size: 11px; }
+.generation-keyword-dialog .form-actions { margin-top: 15px; }
 .media-reactions { display: flex; gap: 9px; }
 .empty-state { grid-column: 1/-1; text-align: center; padding: 50px; color: #8b9087; }
 
