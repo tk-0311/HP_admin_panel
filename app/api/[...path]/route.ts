@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { uploadUniqueImage } from '../../../lib/image-deduplication';
+import { imageFingerprint, uploadUniqueImage } from '../../../lib/image-deduplication';
+import { getCaptionImageDescription, saveCaptionImageDescription } from '../../../lib/caption-image-descriptions';
 import { ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
 import { imageLibraryResponse } from '../../../lib/image-library-server';
 import { keywordAdminResponse } from '../../../lib/keywords-server';
@@ -20,6 +21,7 @@ import { loadModelCatalog } from '../../../lib/model-catalog';
 import { encryptApiKey } from '../../../lib/api-key-crypto';
 import { generateWithChain } from '../../../lib/generate-captions';
 import { callPromptChain } from '../../../lib/prompt-chain-client';
+import { classifyMemeKeywords } from '../../../lib/meme-keyword-client';
 import { ProviderError } from '../../../lib/ai-provider';
 import { ChainFailure, telemetryChainContext, type ChainFailureContext } from '../../../lib/chain-diagnostics';
 export const dynamic='force-dynamic';
@@ -176,6 +178,17 @@ async function handle(request:Request) {
  }
  if(['POST','PUT','DELETE'].includes(method)) {
  await checkCsrf(request,csrf);
+ if(path==='/api/mock-internet-memes/relink-images' && method==='POST') {
+  const {data,error}=await client.rpc('admin_link_mock_internet_meme_images');
+  if(error) {
+   console.error('[mock-image-relink] RPC failed:',error.code);
+   if(['PGRST202','PGRST203','42883'].includes(error.code || '')) throw new HttpError(503,'Mock image relinking is not installed. Apply migration 20261201215809_admin_link_mock_internet_meme_images.');
+   if(error.code==='42501') throw new HttpError(403,'Admin access required.');
+   throw new HttpError(502,'Could not relink the mock template images.');
+  }
+  if(typeof data!=='number' || !Number.isInteger(data) || data<0 || data>24) throw new HttpError(502,'The mock image relink returned an invalid result.');
+  return json({updatedRows:data});
+ }
  const signupEntryMatch=path.match(/^\/api\/(signup-domains|whitelisted-emails)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
  if((['/api/signup-domains','/api/whitelisted-emails'].includes(path) && method==='POST') || (signupEntryMatch && ['PUT','DELETE'].includes(method)) || (path==='/api/signup-domain-policy' && method==='PUT')) {
   const emailList=path==='/api/whitelisted-emails' || signupEntryMatch?.[1]==='whitelisted-emails';
@@ -279,12 +292,27 @@ async function handle(request:Request) {
   let photo;
   try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
   const imageBytes=Buffer.from(photo.bytes);
+  const imageHash=await imageFingerprint(imageBytes);
+  let cachedDescription:string|null;
+  try {cachedDescription=await getCaptionImageDescription(client,imageHash);}
+  catch {throw new HttpError(503,'Saved image descriptions are unavailable. Apply the caption image description migration and try again.');}
   telemetryContext={surface:'admin_panel',phase:'chain_configuration'};telemetryCategory='chain_configuration_error';
   const configuredChain=await client.rpc('get_prompt_chain_for_surface',{p_surface:'admin_panel',p_include_disabled:false});
   const promptChain=parseCaptionPromptChain(configuredChain.data);
   if(configuredChain.error || !promptChain) throw new HttpError(503,'Configure a model for each active link in Prompt Studio before generating captions.');
   try {
-   return json(await generateWithChain(client,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;}));
+   const generated=await generateWithChain(client,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},imageHash,(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;},cachedDescription??undefined);
+   let warning='';
+   if(generated.imageDescription) {
+    try {
+     const imagePath=photo.path??(await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;
+     if(!await saveCaptionImageDescription(client,imageHash,imagePath,generated.imageDescription)) warning='The photo description could not be cached for reuse.';
+    } catch(error) {
+     console.error('[caption-image-description] Cache write failed:',(error as {code?:string}).code??'unknown');
+     warning='The photo description could not be saved for reuse.';
+    }
+   }
+   return json({...generated,warning});
   } catch(error) {
    if(error instanceof ChainFailure) {telemetryContext={...error.context,surface:'admin_panel'};telemetryCategory=error.errorCategory;telemetryModel=error.model;telemetryProviderStatus=error.status;return json({error:error.message,failedLink:telemetryChainContext(telemetryContext)},error.httpStatus);}
    if(error instanceof ProviderError) return json({error:error.message},502);
@@ -301,9 +329,13 @@ async function handle(request:Request) {
   if(length>MAX_IMAGE_BYTES+8192) return json({error:'Choose an image smaller than 3 MB.'},413);
   let form:FormData;
   try {form=await request.formData();}catch{return json({error:'Caption request must be multipart form data.'},400);}
+  const descriptionValue=form.get('imageDescription');
+  if(descriptionValue!==null && (typeof descriptionValue!=='string' || descriptionValue.length>10000)) return json({error:'The saved image description is invalid.'},400);
+  const imageDescription=typeof descriptionValue==='string' && descriptionValue.trim()?descriptionValue.trim():null;
   let photo;
   try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
   const imageBytes=Buffer.from(photo.bytes);
+  const imageHash=await imageFingerprint(imageBytes);
   let payload;
   try {payload=mediaPayload({
    title:form.get('title'),
@@ -319,12 +351,22 @@ async function handle(request:Request) {
   const activeChain=parseCaptionPromptChain(activeChainResult.data);
   if(!activeChain) throw new HttpError(503,'The prompt chain configuration is unavailable. Please try again.');
   const promptSummary=`Caption chain (revision ${activeChain.revision}): ${activeChain.steps.map(step=>step.title).join(' → ')}`;
+  let keywordIds:string[];
+  try {keywordIds=await classifyMemeKeywords(client,'admin_panel',String(payload.caption),{mimeType:photo.mime,base64:imageBytes.toString('base64')});}
+  catch {throw new HttpError(502,'Keywords could not be assigned. Your caption has not been published. Please try again.');}
   let imagePath:string;
   try {imagePath=photo.path ?? (await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;}
   catch {
    throw new HttpError(502,'Could not save the caption photo.');
   }
-  const {data:saved,error}=await client.rpc('admin_create_image_generation',{
+  if(imageDescription) {
+   try {
+    if(!await saveCaptionImageDescription(client,imageHash,imagePath,imageDescription)) console.warn('[caption-image-description] Description skipped for a non-content-addressed image.');
+   } catch(error) {
+    console.error('[caption-image-description] Cache write failed:',(error as {code?:string}).code??'unknown');
+   }
+  }
+  const {data:saved,error}=await client.rpc('admin_create_image_generation_with_keywords',{
    p_user_id:payload.user_id,
    p_caption:payload.caption,
    p_situation:'A photo shared for a caption.',
@@ -332,6 +374,7 @@ async function handle(request:Request) {
    p_model:payload.model,
    p_prompt:promptSummary,
    p_image_path:imagePath,
+   p_keyword_ids:keywordIds,
   });
   if(error || !saved) {
    // Another request may already be reusing this photo. Leave unused files for

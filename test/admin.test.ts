@@ -8,6 +8,7 @@ import {buildImageCaptionPrompt,imageFileError,matchesImageSignature,parseCaptio
 import {buildCaptionStagePrompt,parseCaptionPromptChain} from '../lib/prompt-chain';
 import {modelPayload,selectModel,type ModelCatalog} from '../lib/ai-models';
 import {trustedAdminOrigin} from '../lib/auth-origin';
+import {verifyServiceRequest} from '../lib/service-signature';
 
 test('OAuth request origins trust only the stable host and this Vercel deployment',()=>{
  const configured='https://admin.example/auth/callback';
@@ -64,12 +65,14 @@ test('strict role authorization and caption validation',()=>{
 test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async()=>{
  let role:unknown='admin';let mutations=0;let keywordMutations=0;const verifiers=new Map<string,string>();
  const id='11111111-1111-4111-8111-111111111111';
+ const selectedCreatorId='12121212-1212-4212-8212-121212121212';
  const model_id='22222222-2222-4222-8222-222222222222';
  let extraModelId='33333333-3333-4333-8333-333333333333';
  let models:any[]=[{id:model_id,name:'Primary',model_id:'gemini-primary',provider:'gemini'}];
  const modelDefaults:Record<string,string>={admin_panel:model_id,humor_project:model_id};
  let media:any[]=[{id,title:'First caption',creatorId:id,type:'dry',model:'Gemini',prompt:'A longer situation',createdAt:new Date().toISOString(),likes:0,dislikes:0,rating:0,status:'Published',creator:'Admin'}];
  let promptSaves=0;let requestPageCalls=0;let requestPageArgs:any=null;let requestPageErrorCode:string|null=null;let telemetryEvents:any[]=[];
+ let mockImageRelinkCalls=0;let mockImageRelinkError:string|null=null;let mockImageRelinkRows:unknown=24;
  const responseWrites:any[]=[];
  const responseRuns=[{id,surface:'humor_project',status:'completed',duration_ms:42,step_count:1,failure_phase:null,created_at:new Date().toISOString(),steps:[{index:1,position:1,title:'Writer',model:'gemini-test',modelName:'Test',provider:'gemini',includeImage:true,status:'completed',response:'Private visible model response',durationMs:42}]}];
  let responseHistoryQuery:URL|null=null;
@@ -92,6 +95,9 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  ]);
  let whitelistedEmails=[{id,email:'invited@outside.test',created_at:new Date().toISOString(),updated_at:new Date().toISOString()}];
  const gatewayRequests:any[]=[];
+ const classificationRequests:any[]=[];let classificationFailure=false;let classificationIds:unknown=['99999999-9999-4999-8999-999999999999'];
+ const keywordPublicationCalls:any[]=[];let automaticKeywordWrites=0;
+ const keywordPublications=new Map<string,{id:string;keywordIds:string[]}>();
  let promptChains:any[]=[
   {surface:'humor_project',id:'77777777-7777-4777-8777-777777777777',revision:1,name:'Humor captions',description:'',steps:[{id:'44444444-4444-4444-8444-444444444444',title:'Humor default',prompt:'Create captions.',enabled:true,position:0,model_id,model:'gemini-primary',include_image:true,output_type:'text'}]},
   {surface:'admin_panel',id:'88888888-8888-4888-8888-888888888888',revision:1,name:'Admin captions',description:'',steps:[{id:'55555555-5555-4555-8555-555555555555',title:'Admin default',prompt:'Create admin captions.',enabled:true,position:0,model_id,model:'gemini-primary',include_image:true,output_type:'text'}]},
@@ -129,10 +135,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
     else {modelDefaults[body.surface]=body.model_id;data=null;}
    }else data=Object.entries(modelDefaults).map(([surface,model_id])=>({surface,model_id}));
   }
-  else if(path.pathname==='/rest/v1/rpc/get_admin_dashboard')data={users:[{id,name:'Admin',email:'admin@example.com',role:'admin',joined_at:'2026-10-01'}],media,ratings:[],analytics:{daily_counts:[],formats:{dry:1},media_count:media.length}};
+  else if(path.pathname==='/rest/v1/rpc/get_admin_dashboard')data={users:[{id,name:'Admin',email:'admin@example.com',role:'admin',joined_at:'2026-10-01'},{id:selectedCreatorId,name:'Selected creator',email:'creator@example.com',role:'user',joined_at:'2026-10-01'}],media,ratings:[],analytics:{daily_counts:[],formats:{dry:1},media_count:media.length}};
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_metrics')data={windowHours:body.p_window_hours,since:new Date().toISOString(),totals:{requests:10,failures:1,errorRate:10,p50Ms:12,p95Ms:25,p99Ms:40},routes:[{route:'caption-generation',method:'ACTION',requests:10,failures:1,error_rate:10,p50_ms:12,p95_ms:25,p99_ms:40}],generations:[{model:'gemini-test',requests:4,successes:3,failures:1,failure_rate:25,p50_ms:20,p95_ms:30,p99_ms:40}],chainFailures:[{context:{surface:'admin_panel',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},model:'gemini-test',providerStatus:429,failures:1}],errors:[{category:'provider_error',provider_status:429,occurrences:1}]};
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_request_page'){requestPageCalls++;requestPageArgs=body;if(requestPageErrorCode){res.statusCode=404;data={code:requestPageErrorCode,message:'Function not found',details:'',hint:''};}else data={windowHours:body.p_window_hours,total:51,offset:body.p_offset,limit:50,requests:[{id:'event-1',route:'caption.generate',method:'SERVER_ACTION',httpStatus:200,success:false,durationMs:25,errorCategory:'provider_error',providerStatus:429,model:'gemini-test',chainContext:{surface:'humor_project',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},createdAt:new Date().toISOString()}]};}
   else if(path.pathname==='/rest/v1/rpc/record_app_telemetry_v3'){telemetryEvents.push(body);data=null;}
+  else if(path.pathname==='/rest/v1/rpc/admin_link_mock_internet_meme_images'){
+   mockImageRelinkCalls++;
+   if(mockImageRelinkError){res.statusCode=404;data={code:mockImageRelinkError,message:'Function not found'};}
+   else data=mockImageRelinkRows;
+  }
   else if(path.pathname==='/rest/v1/rpc/get_prompt_chain_for_surface'){const chain=promptChains.find(item=>item.surface===body.p_surface);data={...chain,steps:body.p_include_disabled?chain.steps:chain.steps.filter((step:any)=>step.enabled)};}
   else if(path.pathname==='/rest/v1/rpc/save_caption_chain'){
    const chain=promptChains.find(chain=>chain.surface===body.p_surface);
@@ -141,6 +152,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   }
   else if(path.pathname==='/api/v1/catalog'){assert.match(String(req.headers.authorization),/^Bearer /);assert.ok(req.headers['x-prompt-chain-signature']);data={version:1,models:models.map(model=>({...model,configured:true,capabilities:{image_input:true,image_output:false,source:null}}))};}
   else if(path.pathname==='/api/v1/captions'){gatewayRequests.push(body);assert.ok(req.headers['x-prompt-chain-signature']);assert.equal(body.version,1);assert.equal(body.surface,'admin_panel');assert.equal(body.image.mime_type,'image/png');res.statusCode=503;data={version:1,error:'Could not load this link’s API key.',model:'gemini-primary',failed_step:{phase:'credentials',stepIndex:1,stepCount:1,stepPosition:1,stepTitle:'Second stage',provider:'gemini',includeImage:true}};}
+  else if(path.pathname==='/api/v1/meme-keywords'){
+   const signedRequest=new Request(`http://localhost${path.pathname}`,{method:'POST',headers:req.headers as Record<string,string>,body:text});
+   assert.equal(verifyServiceRequest(signedRequest,text,'ab'.repeat(32)),'access');
+   assert.equal(body.version,1);assert.equal(body.surface,'admin_panel');assert.equal(body.image.mime_type,'image/png');
+   assert.deepEqual(Object.keys(body).sort(),['caption','image','surface','version']);
+   classificationRequests.push(body);
+   if(classificationFailure){res.statusCode=503;data={version:1,error:'Classifier unavailable'};}
+   else data={version:1,keyword_ids:classificationIds};
+  }
   else if(path.pathname==='/rest/v1/rpc/record_caption_chain_run'){responseWrites.push(body);data=null;}
   else if(path.pathname==='/rest/v1/ai_caption_chain_runs'){
    responseHistoryQuery=path;
@@ -230,7 +250,17 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   else if(path.pathname==='/rest/v1/ai_generations')data=[];
   else if(path.pathname.startsWith('/storage/v1/object/caption-images/'))data={Key:path.pathname};
   else if(path.pathname==='/rest/v1/rpc/admin_save_generation'){mutations++;media.push({...body,id,title:body.p_caption,creatorId:body.p_user_id,prompt:body.p_situation,type:body.p_style,model:body.p_model,createdAt:new Date().toISOString(),status:'Published',creator:'Admin'});data=id;}
-  else if(path.pathname==='/rest/v1/rpc/admin_create_image_generation'){mutations++;lastPublishedImagePath=body.p_image_path;media.push({id,title:body.p_caption,creatorId:body.p_user_id,prompt:body.p_situation,type:body.p_style,model:body.p_model,createdAt:new Date().toISOString(),status:'Published',creator:'Admin'});data=id;}
+  else if(path.pathname==='/rest/v1/rpc/admin_create_image_generation_with_keywords'){
+   keywordPublicationCalls.push(body);lastPublishedImagePath=body.p_image_path;
+   const fingerprint=JSON.stringify([body.p_user_id,body.p_image_path,body.p_style,body.p_caption]);
+   const existing=keywordPublications.get(fingerprint);
+   if(existing)data=existing.id;
+   else{
+    mutations++;automaticKeywordWrites++;
+    keywordPublications.set(fingerprint,{id,keywordIds:[...body.p_keyword_ids]});
+    media.push({id,title:body.p_caption,creatorId:body.p_user_id,prompt:body.p_situation,type:body.p_style,model:body.p_model,createdAt:new Date().toISOString(),status:'Published',creator:'Admin'});data=id;
+   }
+  }
   else if(path.pathname==='/rest/v1/rpc/admin_delete_generation'){mutations++;media=[];data=true;}
   res.end(JSON.stringify(data));
  });
@@ -280,6 +310,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const responsePageRedirect=await request('/admin/prompts/responses');assert.equal(responsePageRedirect.status,307);const responseLogin=new URL(responsePageRedirect.headers.get('location')!,base);assert.equal(responseLogin.pathname,'/login');assert.equal(responseLogin.searchParams.get('next'),'/admin/prompts/responses');
   const responseLoginPage=await request(responseLogin.pathname+responseLogin.search);assert.match(await responseLoginPage.text(),/href="\/auth\/google\?next=%2Fadmin%2Fprompts%2Fresponses"/);
   assert.equal((await request('/api/unknown')).status,401);
+  assert.equal((await request('/api/mock-internet-memes/relink-images',{method:'POST'})).status,401);
   assert.equal((await request('/api/keywords')).status,401);
   assert.equal((await request('/api/keyword-memes')).status,401);
   assert.equal((await request('/api/prompt-responses')).status,401);
@@ -373,6 +404,19 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const noCsrfHeaders={'Content-Type':'application/json'};
   assert.equal((await request('/api/media',{method:'POST',headers:noCsrfHeaders,body:'{}'})).status,403);assert.equal(mutations,0);
   const mutationHeaders={'Content-Type':'application/json','X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin};
+   const mockImageRelinkPath='/api/mock-internet-memes/relink-images';
+   assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:noCsrfHeaders})).status,403);
+   assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'}})).status,403);
+   assert.equal(mockImageRelinkCalls,0);
+   mockImageRelinkError='PGRST202';
+   const missingMockImageRpc=await request(mockImageRelinkPath,{method:'POST',headers:mutationHeaders});
+   assert.equal(missingMockImageRpc.status,503);assert.match((await missingMockImageRpc.json()).error,/20261201215809_admin_link_mock_internet_meme_images/);
+   mockImageRelinkError=null;
+   const mockImageRelinkResponse=await request(mockImageRelinkPath,{method:'POST',headers:mutationHeaders});
+   assert.equal(mockImageRelinkResponse.status,200);assert.deepEqual(await mockImageRelinkResponse.json(),{updatedRows:24});assert.equal(mockImageRelinkCalls,2);
+   mockImageRelinkRows=25;
+   assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:mutationHeaders})).status,502);
+   mockImageRelinkRows=24;assert.equal(mockImageRelinkCalls,3);
   const imagesPage=await request('/admin/images');assert.equal(imagesPage.status,200);assert.match(await imagesPage.text(),/id="view-images"/);
   const imageListResponse=await request('/api/images');assert.equal(imageListResponse.status,200);assert.equal(imageListResponse.headers.get('cache-control'),'private, no-store');assert.equal((await imageListResponse.json()).total,2);
   assert.equal((await (await request('/api/images?q=published')).json()).images[0].id,usedImageId);
@@ -576,11 +620,39 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:JSON.stringify({title:'New',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,201);
   assert.equal((await request('/api/media/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({title:'Updated',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,200);
   const saveForm=new FormData();saveForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');saveForm.set('title','Photo caption');saveForm.set('creatorId',id);saveForm.set('type','dry');saveForm.set('model','gemini-test');
+  const writesBeforeClassification=imageWrites.length,mutationsBeforeClassification=mutations;
+  classificationFailure=true;
+  const failedClassification=await request('/api/media',{method:'POST',headers:imageHeaders,body:saveForm});
+  assert.equal(failedClassification.status,502);assert.match((await failedClassification.json()).error,/not been published/);
+  assert.equal(imageWrites.length,writesBeforeClassification,'classification failure must not upload the photo');
+  assert.equal(mutations,mutationsBeforeClassification);assert.equal(keywordPublicationCalls.length,0);assert.equal(automaticKeywordWrites,0);
+  classificationFailure=false;classificationIds=['not-a-keyword-id'];
+  assert.equal((await request('/api/media',{method:'POST',headers:imageHeaders,body:saveForm})).status,502);
+  assert.equal(imageWrites.length,writesBeforeClassification,'unverified classifier output must not upload the photo');
+  assert.equal(mutations,mutationsBeforeClassification);assert.equal(keywordPublicationCalls.length,0);
+  classificationIds=['99999999-9999-4999-8999-999999999999'];
   const publishResponse=await request('/api/media',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin},body:saveForm});assert.equal(publishResponse.status,201);assert.equal(telemetryEvents.at(-1).p_route,'caption.publish');assert.equal(telemetryEvents.at(-1).p_http_status,201);assert.equal(telemetryEvents.at(-1).p_success,true);assert.equal(telemetryEvents.at(-1).p_model,'gemini-test');assert.equal(telemetryEvents.at(-1).p_chain_context,null);
+  assert.equal((await publishResponse.json()).id,id);
+  assert.equal(classificationRequests.at(-1).caption,'Photo caption');assert.equal(classificationRequests.at(-1).image.base64,Buffer.from(imageBytes).toString('base64'));
+  assert.equal(keywordPublicationCalls.length,1);assert.equal(automaticKeywordWrites,1);
+  assert.equal(keywordPublicationCalls[0].p_user_id,id);assert.equal(keywordPublicationCalls[0].p_caption,'Photo caption');
+  assert.deepEqual(keywordPublicationCalls[0].p_keyword_ids,classificationIds);
+  assert.equal(keywordPublicationCalls[0].p_style,'dry');assert.equal(keywordPublicationCalls[0].p_model,'gemini-test');assert.equal(keywordPublicationCalls[0].p_image_path,lastPublishedImagePath);
+  const existingKeywords=keywordPublications.values().next().value!;
+  existingKeywords.keywordIds=['88888888-8888-4888-8888-888888888888'];
+  const mutationsBeforeRetry=mutations,writesBeforeRetry=imageWrites.length;
+  const retryPublication=await request('/api/media',{method:'POST',headers:imageHeaders,body:saveForm});
+  assert.equal(retryPublication.status,201);assert.equal((await retryPublication.json()).id,id);
+  assert.equal(keywordPublicationCalls.length,2);assert.equal(automaticKeywordWrites,1,'an existing record keeps its keywords on a publication retry');
+  assert.equal(mutations,mutationsBeforeRetry);assert.equal(imageWrites.length,writesBeforeRetry,'a retry reuses the saved photo');
+  assert.deepEqual(existingKeywords.keywordIds,['88888888-8888-4888-8888-888888888888'],'the mock atomic RPC preserves Admin corrections');
   const foreignImageId='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', foreignPath='99999999-9999-4999-8999-999999999999/existing.png';
   storedImages.push({id:foreignImageId,bucket:'caption-images',name:foreignPath,size:12,mime:'image/png',references:1,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});imageBodies.set(`caption-images/${foreignPath}`,Buffer.from(imageBytes));
-  const savedPublication=new FormData();savedPublication.set('savedImageId',foreignImageId);savedPublication.set('title','Saved photo caption');savedPublication.set('creatorId',id);savedPublication.set('type','dry');savedPublication.set('model','gemini-test');
+  const savedPublication=new FormData();savedPublication.set('savedImageId',foreignImageId);savedPublication.set('title','Saved photo caption');savedPublication.set('creatorId',selectedCreatorId);savedPublication.set('type','dry');savedPublication.set('model','gemini-test');
   const writesBeforeSavedPublication=imageWrites.length;assert.equal((await request('/api/media',{method:'POST',headers:imageHeaders,body:savedPublication})).status,201);assert.equal(lastPublishedImagePath,foreignPath);assert.equal(imageWrites.length,writesBeforeSavedPublication,'publication reuses the selected object path');
+  assert.equal(classificationRequests.at(-1).caption,'Saved photo caption');assert.equal(classificationRequests.at(-1).image.base64,Buffer.from(imageBytes).toString('base64'));
+  assert.equal(keywordPublicationCalls.at(-1).p_user_id,selectedCreatorId,'keyword publication preserves the chosen creator rather than the acting Admin');assert.equal(keywordPublicationCalls.at(-1).p_image_path,foreignPath);assert.deepEqual(keywordPublicationCalls.at(-1).p_keyword_ids,classificationIds);
+  assert.equal(automaticKeywordWrites,2);
   assert.equal((await request('/api/media/'+id,{method:'DELETE',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin}})).status,200);assert.equal(mutations,5);
   role='user';assert.equal((await request('/api/dashboard')).status,403);assert.equal((await request('/api/operations/requests')).status,403);
   const captionCallsBeforeForbidden=linkedCaptionWrites.length;

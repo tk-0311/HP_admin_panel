@@ -24,12 +24,23 @@ This dashboard uses the same accounts, captions, image objects, model registry, 
 | Draft/image management | Shared drafts plus Storage image catalog/link/relink RPCs; admin-linked draft RPCs preserve ownership and publication boundaries. |
 | Models | `ai_models`, `ai_model_defaults`; server-only encrypted credential handling. |
 | Chains | `get_prompt_chain_for_surface` and `save_caption_chain` operate on canonical Studio chain tables/assignments. Caption execution is centralized in Prompt Studio. |
+| Image descriptions | Caption generation uses the proposed shared `caption_image_descriptions` content-hash cache; the required migration is prepared but unapplied. |
 | Signup policy | `allowed_signup_domains`, `whitelisted_signup_emails`, `signup_domain_settings`; shared Auth signup enforcement. |
 | Operations/history | `get_admin_dashboard`, operations metrics/request-page RPCs, `record_app_telemetry_v3`, and protected `ai_caption_chain_runs` reads. |
+
+As of **2026-12-01**, 16 unique images from the 24-row mock template set are stored in private `caption-images` and visible in the Admin Images library. They currently have zero linked records; the mock generation rows still reference their original external URLs.
+
+The proposed relink is not live: [migration `20261201215809_admin_link_mock_internet_meme_images`](../HumorProject_personal/supabase/migrations/20261201215809_admin_link_mock_internet_meme_images.sql) adds a fixed-scope admin-only RPC, and the source adds the CSRF-protected `/api/mock-internet-memes/relink-images` endpoint. After both are deployed, an authenticated admin can relink only the 24 seeded rows to those 16 files. No schema or row update has been applied; the existing `image_path` trigger will recalculate derived `content_key` values when the RPC runs.
 
 Source entry points: [API routes](app/api/[...path]/route.ts), [authorization](lib/server.ts), [image library](lib/image-library-server.ts), [linked captions](lib/linked-captions-server.ts), [linked drafts](lib/linked-drafts-server.ts), [model catalog](lib/model-catalog.ts), [database SQL](database), and [centralized chain integration](docs/centralized-prompt-chains.md).
 
 The old agent instructions referring to `captions.like_count`, `caption_votes.vote_value`, `src/types/supabase.ts`, or `npm run supabase:types` do not describe this checkout. Use the verified schema below and actual source/package scripts.
+
+## Image-description cache — prepared, not applied
+
+Prepared on **2026-12-08** for shared project `apbmaxmpvkaltywewlsh` at the user's request for global image-description reuse across Personal, Admin, and Prompt Studio. The user selected future-use-only caching and prepare-only database work. [Migration `20261208120042_caption_image_descriptions`](../HumorProject_personal/supabase/migrations/20261208120042_caption_image_descriptions.sql) is **unapplied**; no database changes, backfill, or live verification were performed.
+
+Admin checks the shared SHA-256 cache before calling Prompt Studio. A first generated description is saved after the image is stored; the form retains the description until publication so it can retry cache persistence. The proposed table has RLS-protected reads for users who can access a matching `caption-images` object, owner/Admin insert access, and no update/delete grants. Existing images are handled lazily on future use. Only content-addressed image paths are eligible for persistence; legacy paths remain uncached. Do not deploy the callers before the migration is explicitly approved and applied. The shared live snapshot below remains unchanged.
 
 ## Admin keyword management — applied
 
@@ -40,6 +51,22 @@ The `/admin/keywords` page and `/admin#media` Generations library use the signed
 The catalog and assignment APIs are now backed by the applied setup. The browsing preview remains local to Admin. Personal search, Prompt Studio's AI response format, existing caption/draft records, and current generation/publishing behavior are unchanged. No existing-pair backfill was performed; verification found eight catalog rows and zero assignments. Future Personal/AI integration needs a separate explicit data/read contract.
 
 Application verification before activation: TypeScript, production build, all 60 Admin tests, and 48 desktop/mobile component browser checks passed using mocked services. Database activation was verified with read-only queries; no fixture-writing database tests or live manual CRUD tests were run.
+
+## Keyword browse read-only verification — 2026-12-08
+
+This supersedes earlier notes describing Personal integration as pending. Read-only inspection of production project `apbmaxmpvkaltywewlsh` confirmed live `personal_list_meme_keywords()` and `personal_keyword_caption_feed(uuid[], text, text, timestamptz, timestamptz, integer, integer)` definitions matching Personal's prepared `20261201151521_personal_keyword_browse.sql` contract. Both are STABLE SECURITY DEFINER functions with an empty search path and execution grants for `anon` and `authenticated`. The search returns `TABLE(id uuid)`, serialized as `{id: string}[]`, rather than a UUID array. The prepared migration is absent from migration history, so its application date and change provenance remain unverified.
+
+Personal's app code now extracts the row IDs before its existing public caption fetch. A read-only public-client check loaded eight active keywords and retrieved all six matching captions for one assigned keyword. Admin assignment behavior is unchanged. No database changes were authorized or executed in this task. The historical shared snapshot below was not re-audited in full and retains its original verification date.
+
+## Automatic keywords on publication — prepared, not live
+
+Prepared **2026-12-08** for shared production project `apbmaxmpvkaltywewlsh` after the user requested automatic tagging in Admin and Personal. [Migration `20261208111930_automatic_meme_keywords`](../HumorProject_personal/supabase/migrations/20261208111930_automatic_meme_keywords.sql) is **unapplied**; database execution has not been authorized. No backfill, database mutations, or fixture-writing database tests were performed.
+
+Admin's generated-caption multipart `/api/media` POST retains admin/JWT/CSRF checks and selected-creator attribution. Before saving, it sends the selected caption and image to Prompt Studio's signed `/api/v1/meme-keywords` endpoint. Studio uses authenticated `meme_keyword_catalog_for_generation()` to read only active IDs/names/definitions (maximum 500), classifies with a verified image-capable model from the Admin chain, and returns zero to four distinct existing IDs. Classification errors stop publication; an empty catalog or no match is a legitimate empty result.
+
+The new `admin_create_image_generation_with_keywords` RPC takes the original create arguments plus `p_keyword_ids`, rechecks admin access and active IDs, then atomically creates the meme and `source = 'ai'` associations. Existing identity matches return their IDs without updating tags, preserving Admin overrides even when all tags were removed. The existing manual keyword editor is unchanged. Existing publication functions, tables, and policies remain unchanged. The migration adds protected functions, narrow execution grants, and `private.meme_keyword_attempts`: an RLS-protected per-user counter with `user_id` as primary key/FK to `auth.users` (`ON DELETE CASCADE`), `window_started_at`, and `attempt_count`. The auth-only `claim_meme_keyword_attempt()` RPC atomically limits classification to ten attempts per 60-second window; no direct counter-table privileges are granted.
+
+Deploy the callers only after explicit approval/application of the named migration and deployment of the Studio endpoint. The new database behavior is source-reviewed but not live-tested; the shared historical snapshot below is unchanged. Existing live creation/publication function definitions were inspected read-only during preparation.
 
 <!-- BEGIN SHARED SUPABASE SNAPSHOT -->
 ## Shared Supabase snapshot
@@ -1198,6 +1225,7 @@ Live history is shown for provenance. Some older local SQL filenames/version tim
 | --- | --- | --- |
 | 2026-11-17 | Created the shared documentation baseline. No schema, data, Auth, or Storage changes were made. | Read-only metadata from project `apbmaxmpvkaltywewlsh`; latest applied migration `20261105194243_manage_general_chain_run_metadata_and_deletion`. |
 | 2026-11-17 | Applied the user-approved prepared Admin keyword setup to shared project `apbmaxmpvkaltywewlsh` (current shared environment): `meme_keywords`, `meme_keyword_assignments`, eight catalog seed rows, ten functions, indexes, admin-only RLS/grants. Migration `20261118015223_admin_meme_keywords`; source `HP_admin_panel/database/meme-keywords.sql`. Approval scope was this prepared setup only; no existing-pair backfill or AI/Personal integration. | Read-only post-apply metadata verified 29 app tables (27 public, 2 private), RLS enabled on all 29, 92 public/private functions, the new columns/keys/delete actions/indexes/policies/grants/function security and signatures, eight seeded keywords in order, zero assignments, and the applied migration record. Storage remains four buckets; no fixture-writing tests or additional data mutations were run. |
+| 2026-12-01 | With explicit approval for production project `apbmaxmpvkaltywewlsh`, uploaded 16 unique images from the 24-row mock template set to private `caption-images` through the authenticated Admin `/api/images` flow. No schema migration was applied; no `ai_generations.image_path` values were changed. | Read-only Admin library queries verified all 16 objects and image-file requests returned 200 with valid JPEG/PNG bytes; each object had zero linked records. The 24 mock generation rows remain unlinked to these Storage objects. |
 
 For a subsequent authorized database change, add a dated entry with the target environment, approval scope, migration/change reference, affected objects/apps, and read-only verification result. Record proposed work separately until applied.
 

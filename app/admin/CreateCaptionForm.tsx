@@ -8,7 +8,7 @@ import type { SavedImage } from '../../lib/saved-images';
 import { CAPTION_STYLE_ORDER, CAPTION_STYLE_LABELS, captionChoicesForStyle, captionStyleAt, captionStyleForKey, validateAllCaptionOptions, type CaptionStyle } from '../../lib/caption-choices';
 
 type Creator = { id: string; name: string };
-type GeneratedOptions = { captions: string[]; model: string };
+type GeneratedOptions = { captions: string[]; model: string; imageDescription: string; warning?: string };
 
 export default function CreateCaptionForm({
   csrf,
@@ -80,10 +80,11 @@ export default function CreateCaptionForm({
       });
       const result = await response.json();
       if (!response.ok) throw new Error(`${result.failedLink ? `${failureLocation(result.failedLink)}: ` : ''}${result.error || 'Could not generate caption options.'}`);
-      if (typeof result.model !== 'string') {
+      if (typeof result.model !== 'string' || typeof result.imageDescription !== 'string' || !result.imageDescription.trim() || result.imageDescription.length > 10000) {
         throw new Error('The AI model returned unusable caption options. Please try again.');
       }
-      setOptions({ captions: validateAllCaptionOptions(result.captions), model: result.model });
+      setOptions({ captions: validateAllCaptionOptions(result.captions), model: result.model, imageDescription: result.imageDescription, warning: typeof result.warning === 'string' ? result.warning : undefined });
+      setError(typeof result.warning === 'string' ? result.warning : '');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not generate captions. Please try again.');
     } finally {
@@ -101,6 +102,7 @@ export default function CreateCaptionForm({
     form.set('creatorId', creatorId);
     form.set('type', captionStyleAt(selected)!);
     form.set('model', options.model);
+    form.set('imageDescription', options.imageDescription);
     try {
       const response = await fetch('/api/media', {
         method: 'POST',

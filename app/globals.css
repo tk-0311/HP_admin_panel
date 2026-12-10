@@ -28,7 +28,14 @@ a { color: inherit; text-decoration: none; }
 .brand-light { color: #929a8d; font-weight: 400; }
 .workspace-label { padding: 48px 12px 12px; font: 10px var(--mono); letter-spacing: 1px; color: #788077; display: flex; align-items: center; gap: 8px; }
 .tiny-dot { width: 5px; height: 5px; background: #a8c48c; border-radius: 50%; }
-.main-nav { display: grid; gap: 4px; }
+.main-nav { display: grid; gap: 4px; min-height: 0; overflow-y: auto; margin-bottom: 16px; }
+.nav-group-toggle { display: flex; align-items: center; gap: 11px; min-height: 41px; padding: 0 12px; border-radius: 7px; color: #c2cabb; font-size: 12px; font-weight: 600; list-style: none; cursor: pointer; }
+.nav-group-toggle::-webkit-details-marker { display: none; }
+.nav-group-toggle:hover { background: #202923; color: #eff2e9; }
+.nav-group-toggle:focus-visible { outline: 2px solid #c5d995; outline-offset: -2px; }
+.nav-group-chevron { margin-left: auto; font-size: 20px; transition: transform .18s; }
+.nav-group[open] > .nav-group-toggle .nav-group-chevron { transform: rotate(90deg); }
+.nav-group-links { display: grid; gap: 4px; padding-bottom: 4px; }
 .nav-item { height: 41px; padding: 0 12px; border-radius: 7px; color: #a7aea3; display: flex; align-items: center; gap: 11px; font-size: 12px; transition: background .18s,color .18s; }
 .nav-item:hover { color: #eff2e9; background: #202923; }
 .nav-item.active { background: #29342b; color: #f5f6f0; }
@@ -508,6 +515,10 @@ td { border-top: 1px solid #eff0eb; padding: 11px 14px; color: #61675e; font-siz
   .workspace-label { padding: 38px 0 11px; justify-content: center; }
   .nav-item { justify-content: center; padding: 0; height: 42px; }
   .nav-icon { font-size: 17px; }
+  .nav-group-toggle { position: relative; justify-content: center; padding: 0; min-height: 42px; }
+  .nav-group-label { display: none; }
+  .nav-group-chevron { position: absolute; right: 0; font-size: 14px; }
+  .main-nav .nav-subitem { margin-left: 0; padding: 8px 2px; font-size: 8px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
   .profile-menu { justify-content: center; }
   .main-content { margin-left: 66px; padding: 0 20px; }
   .overview-grid,.lower-grid { grid-template-columns: 1fr; }

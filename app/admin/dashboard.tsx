@@ -21,6 +21,12 @@ function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}
 function FailureLocation({context}:{context?:RecordedChainContext|null}) {
  return <div className="chain-failure-location"><strong>{failureLocation(context)}</strong>{context?.phase&&<small>{failurePhaseLabels[context.phase] || context.phase}</small>}{context?.surface&&<small>{context.surface==='admin_panel'?'Admin Panel':'Humor Project'}{context.includeImage===undefined?'':context.includeImage?' · Photo + text':' · Text only'}</small>}{context?.stepDurationMs!==undefined&&<small>Link time: {context.stepDurationMs} ms</small>}</div>;
 }
+function NavGroup({label,icon,children}:{label:string;icon:string;children:ReactNode}) {
+ return <details className="nav-group" open>
+  <summary className="nav-group-toggle" aria-label={label}><span className="nav-icon" aria-hidden="true">{icon}</span><span className="nav-group-label">{label}</span><span className="nav-group-chevron" aria-hidden="true">›</span></summary>
+  <div className="nav-group-links">{children}</div>
+ </details>;
+}
 export default function Dashboard({initialView}:{initialView?:AdminView}={}){
  const promptStudioNotice=useRef<HTMLDialogElement>(null);
  const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[operations,setOperations]=useState<Row|null>(null),[operationsError,setOperationsError]=useState(''),[operationsWindow,setOperationsWindow]=useState('24h'),[editing,setEditing]=useState<Row|null>(null),[keywordEditing,setKeywordEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
@@ -66,17 +72,25 @@ return <div className="app-shell">
       <div className="workspace-label">WORKSPACE <span className="tiny-dot"></span></div>
       <nav className="main-nav" aria-label="Main navigation">
         <a className={'nav-item'+(view==='overview'?' active':'')} href="/admin#overview"><span className="nav-icon">◫</span>Overview<span className="nav-ping"></span></a>
+        <NavGroup label="Content" icon="▧">
         <a className={'nav-item'+(view==='media'?' active':'')} href="/admin#media"><span className="nav-icon">▧</span>Generations<span className="nav-count" id="media-nav-count">{media.length}</span></a>
         <a className={'nav-item'+(view==='images'?' active':'')} href={IMAGES_PATH}><span className="nav-icon">▣</span>Images</a>
         <a className={'nav-item'+(view==='keywords'?' active':'')} href={KEYWORDS_PATH}><span className="nav-icon">⌗</span>Keywords</a>
+        </NavGroup>
+        <NavGroup label="AI tools" icon="✳">
         <a className="nav-item" href={PROMPT_STUDIO_URL} target="_blank" rel="noopener noreferrer" aria-label="Open Prompt Studio in a new tab" aria-haspopup="dialog" aria-controls="prompt-studio-notice" onClick={notifyBeforePromptStudio}><span className="nav-icon">✳</span>Prompt Studio ↗</a>
         <a className={'nav-item'+(view==='prompt-responses'?' active':'')} href={RESPONSE_HISTORY_PATH}><span className="nav-icon">≡</span>Chain responses</a>
         <a className={'nav-item'+(view==='models'?' active':'')} href="/admin#models" aria-label="Models"><span className="nav-icon">◇</span>Models</a>
+        </NavGroup>
+        <NavGroup label="People" icon="♧">
         <a className={'nav-item'+(['people','signup-domains','whitelisted-emails'].includes(view)?' active':'')} href="/admin#people"><span className="nav-icon">♧</span>People</a>
         <a className={'nav-item nav-subitem'+(view==='signup-domains'?' active':'')} href={SIGNUP_DOMAINS_PATH}>Signup domains</a>
         <a className={'nav-item nav-subitem'+(view==='whitelisted-emails'?' active':'')} href={WHITELISTED_EMAILS_PATH}>Whitelisted emails</a>
+        </NavGroup>
+        <NavGroup label="Insights" icon="↗">
         <a className={'nav-item'+(view==='signals'?' active':'')} href="/admin#signals"><span className="nav-icon">↗</span>Community signals</a>
         <a className={'nav-item'+(view==='operations'?' active':'')} href="/admin#operations"><span className="nav-icon">⌁</span>Operations</a>
+        </NavGroup>
       </nav>
       <div className="sidebar-bottom">
         <div className="sidebar-note"><span className="note-spark">✳</span><div><strong>A little more wonder.</strong><p>Good things are being made today.</p></div></div>
