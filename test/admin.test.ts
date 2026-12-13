@@ -82,6 +82,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  const imageId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', usedImageId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
  let storedImages=[{id:imageId,bucket:'caption-images',name:`${id}/unused.png`,size:12,mime:'image/png',references:0,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},
   {id:usedImageId,bucket:'caption-images',name:`${id}/published.png`,size:12,mime:'image/png',references:2,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}];
+ const cachedImageVersion=storedImages[1].updatedAt;
  const imageWrites:{method:string;path:string;type:string|undefined}[]=[];let storageFailure=false, emptyStorageDelete=false;
  let pickerFixture:typeof storedImages|null=null, relinkCalls=0, lastPublishedImagePath='';
  let linkedRecordCalls=0, linkedRecordsFailure=false;
@@ -94,6 +95,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   [`caption-images/${id}/published.png`,Buffer.from([137,80,78,71,13,10,26,10,0,0,0,2])],
  ]);
  let whitelistedEmails=[{id,email:'invited@outside.test',created_at:new Date().toISOString(),updated_at:new Date().toISOString()}];
+ let gatewayFailure='credentials';
  const gatewayRequests:any[]=[];
  const classificationRequests:any[]=[];let classificationFailure=false;let classificationIds:unknown=['99999999-9999-4999-8999-999999999999'];
  const keywordPublicationCalls:any[]=[];let automaticKeywordWrites=0;
@@ -110,6 +112,9 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   else if(path.pathname==='/auth/v1/user')data={id,email:'admin@example.com',identities:[{provider:'google'}]};
   else if(path.pathname==='/auth/v1/logout')data={};
   else if(path.pathname==='/rest/v1/profiles')data=[{user_id:id,username:'Admin',role,created_at:new Date().toISOString()}];
+  else if(path.pathname==='/rest/v1/caption_image_descriptions')data=[];
+  else if(path.pathname==='/rest/v1/caption_image_description_sources')data=[{image_id:usedImageId,image_updated_at:cachedImageVersion,caption_image_descriptions:{description:'An image description from the shared cache.'}}];
+  else if(path.pathname==='/rest/v1/rpc/configure_image_description_cache')data=true;
   else if(path.pathname==='/rest/v1/rpc/admin_list_meme_keywords')data={keywords:[{id,name:'Academics',description:'Classes, studying, and exams.',active:true,sort_order:0,revision:1,usage_count:0,updated_at:new Date().toISOString()}],total:1};
   else if(path.pathname==='/rest/v1/rpc/admin_save_meme_keyword'){keywordMutations++;data=id;}
   else if(path.pathname==='/rest/v1/ai_models'){
@@ -136,9 +141,10 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
    }else data=Object.entries(modelDefaults).map(([surface,model_id])=>({surface,model_id}));
   }
   else if(path.pathname==='/rest/v1/rpc/get_admin_dashboard')data={users:[{id,name:'Admin',email:'admin@example.com',role:'admin',joined_at:'2026-10-01'},{id:selectedCreatorId,name:'Selected creator',email:'creator@example.com',role:'user',joined_at:'2026-10-01'}],media,ratings:[],analytics:{daily_counts:[],formats:{dry:1},media_count:media.length}};
+  else if(['/rest/v1/rpc/get_admin_operations_metrics_v2','/rest/v1/rpc/get_admin_operations_request_page_v2'].includes(path.pathname)){res.statusCode=404;data={code:'PGRST202',message:'Function not found'};}
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_metrics')data={windowHours:body.p_window_hours,since:new Date().toISOString(),totals:{requests:10,failures:1,errorRate:10,p50Ms:12,p95Ms:25,p99Ms:40},routes:[{route:'caption-generation',method:'ACTION',requests:10,failures:1,error_rate:10,p50_ms:12,p95_ms:25,p99_ms:40}],generations:[{model:'gemini-test',requests:4,successes:3,failures:1,failure_rate:25,p50_ms:20,p95_ms:30,p99_ms:40}],chainFailures:[{context:{surface:'admin_panel',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},model:'gemini-test',providerStatus:429,failures:1}],errors:[{category:'provider_error',provider_status:429,occurrences:1}]};
   else if(path.pathname==='/rest/v1/rpc/get_admin_operations_request_page'){requestPageCalls++;requestPageArgs=body;if(requestPageErrorCode){res.statusCode=404;data={code:requestPageErrorCode,message:'Function not found',details:'',hint:''};}else data={windowHours:body.p_window_hours,total:51,offset:body.p_offset,limit:50,requests:[{id:'event-1',route:'caption.generate',method:'SERVER_ACTION',httpStatus:200,success:false,durationMs:25,errorCategory:'provider_error',providerStatus:429,model:'gemini-test',chainContext:{surface:'humor_project',stepIndex:2,stepCount:3,stepTitle:'Refine captions',phase:'provider_response',provider:'gemini'},createdAt:new Date().toISOString()}]};}
-  else if(path.pathname==='/rest/v1/rpc/record_app_telemetry_v3'){telemetryEvents.push(body);data=null;}
+  else if(['/rest/v1/rpc/record_app_telemetry_v3','/rest/v1/rpc/record_app_telemetry_v4'].includes(path.pathname)){telemetryEvents.push(body);data=null;}
   else if(path.pathname==='/rest/v1/rpc/admin_link_mock_internet_meme_images'){
    mockImageRelinkCalls++;
    if(mockImageRelinkError){res.statusCode=404;data={code:mockImageRelinkError,message:'Function not found'};}
@@ -151,7 +157,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
    else{promptSaves++;promptChains=promptChains.map(chain=>chain.surface===body.p_surface?{...chain,name:body.p_name,description:body.p_description,revision:chain.revision+1,steps:body.p_steps.map((step:any,position:number)=>({...step,position}))}:chain);data=chain.id;}
   }
   else if(path.pathname==='/api/v1/catalog'){assert.match(String(req.headers.authorization),/^Bearer /);assert.ok(req.headers['x-prompt-chain-signature']);data={version:1,models:models.map(model=>({...model,configured:true,capabilities:{image_input:true,image_output:false,source:null}}))};}
-  else if(path.pathname==='/api/v1/captions'){gatewayRequests.push(body);assert.ok(req.headers['x-prompt-chain-signature']);assert.equal(body.version,1);assert.equal(body.surface,'admin_panel');assert.equal(body.image.mime_type,'image/png');res.statusCode=503;data={version:1,error:'Could not load this link’s API key.',model:'gemini-primary',failed_step:{phase:'credentials',stepIndex:1,stepCount:1,stepPosition:1,stepTitle:'Second stage',provider:'gemini',includeImage:true}};}
+  else if(path.pathname==='/api/v1/captions'){gatewayRequests.push(body);assert.ok(req.headers['x-prompt-chain-signature']);assert.equal(body.version,1);assert.equal(body.surface,'admin_panel');assert.equal(body.image.mime_type,'image/png');res.statusCode=503;data=gatewayFailure==='transport'?{version:1,error:'Studio temporarily unavailable'}:{version:1,error:'Could not load this link’s API key.',model:'gemini-primary',failed_step:{phase:'credentials',stepIndex:1,stepCount:1,stepPosition:1,stepTitle:'Second stage',provider:'gemini',includeImage:true}};}
   else if(path.pathname==='/api/v1/meme-keywords'){
    const signedRequest=new Request(`http://localhost${path.pathname}`,{method:'POST',headers:req.headers as Record<string,string>,body:text});
    assert.equal(verifyServiceRequest(signedRequest,text,'ab'.repeat(32)),'access');
@@ -310,6 +316,9 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const responsePageRedirect=await request('/admin/prompts/responses');assert.equal(responsePageRedirect.status,307);const responseLogin=new URL(responsePageRedirect.headers.get('location')!,base);assert.equal(responseLogin.pathname,'/login');assert.equal(responseLogin.searchParams.get('next'),'/admin/prompts/responses');
   const responseLoginPage=await request(responseLogin.pathname+responseLogin.search);assert.match(await responseLoginPage.text(),/href="\/auth\/google\?next=%2Fadmin%2Fprompts%2Fresponses"/);
   assert.equal((await request('/api/unknown')).status,401);
+  assert.equal((await request(`/api/source-memes/${id}/suggestions`,{method:'POST',body:'{}'})).status,401);
+  assert.equal((await request(`/api/source-memes/${id}`,{method:'DELETE',body:'{}'})).status,401);
+  assert.equal((await request(`/api/source-memes/${id}/restore`,{method:'POST',body:'{}'})).status,401);
   assert.equal((await request('/api/mock-internet-memes/relink-images',{method:'POST'})).status,401);
   assert.equal((await request('/api/keywords')).status,401);
   assert.equal((await request('/api/keyword-memes')).status,401);
@@ -390,10 +399,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/keywords',{method:'POST',headers:{'Content-Type':'application/json'},body:keywordBody})).status,403);assert.equal(keywordMutations,0);
   assert.equal((await request('/api/keywords',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrfToken},body:keywordBody})).status,201);assert.equal(keywordMutations,1);
   const dashboardResponse=await request('/api/dashboard');assert.equal(dashboardResponse.status,200);const dashboard=await dashboardResponse.json();assert.equal(dashboard.users[0].joinedAt,'2026-10-01');assert.equal(dashboard.analytics.mediaCount,media.length);
-  const operationsResponse=await request('/api/operations?window=7d');assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.windowHours,168);assert.equal(operations.totals.p95Ms,25);assert.equal(operations.generations[0].model,'gemini-test');assert.equal(operations.errors[0].provider_status,429);assert.equal(operations.chainFailures[0].context.stepTitle,'Refine captions');
-  const requestPageResponse=await request('/api/operations/requests?window=7d&statusClass=4xx&method=SERVER_ACTION&route=comments.create&sortBy=http_status&sortDirection=asc&offset=50');assert.equal(requestPageResponse.status,200);const requestPage=await requestPageResponse.json();assert.equal(requestPage.total,51);assert.equal(requestPage.requests[0].httpStatus,200);assert.equal(requestPage.requests[0].chainContext.stepIndex,2);assert.equal(requestPageArgs.p_window_hours,168);assert.equal(requestPageArgs.p_status_class,'4xx');assert.equal(requestPageArgs.p_method,'SERVER_ACTION');assert.equal(requestPageArgs.p_route,'comments.create');assert.equal(requestPageArgs.p_sort_by,'http_status');assert.equal(requestPageArgs.p_sort_direction,'asc');assert.equal(requestPageArgs.p_limit,50);assert.equal(requestPageArgs.p_offset,50);
+  async function verifyOperationsReporting(){
+  assert.equal((await request('/api/operations?window=invalid')).status,400);
+  const telemetryCountBeforeOperations=telemetryEvents.length;
+  const operationsResponse=await request('/api/operations?window=7d');assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(telemetryEvents.length,telemetryCountBeforeOperations);assert.equal(operations.coverage.legacySchema,true);assert.equal(operations.windowHours,168);assert.equal(operations.totals.p95Ms,25);assert.equal(operations.generations[0].model,'gemini-test');assert.equal(operations.generations[0].surfaceHint,'Combined apps');assert.equal(operations.generations[0].activity,'ai');assert.equal(operations.errors[0].provider_status,429);assert.equal(operations.chainFailures[0].context.stepTitle,'Refine captions');
+  const requestPageResponse=await request('/api/operations/requests?window=7d&statusClass=4xx&method=SERVER_ACTION&route=comments.create&sortBy=http_status&sortDirection=asc&offset=50');assert.equal(requestPageResponse.status,200);const requestPage=await requestPageResponse.json();assert.equal(requestPage.total,51);assert.equal(requestPage.requests[0].httpStatus,200);assert.equal(requestPage.requests[0].chainContext.stepIndex,2);assert.equal(requestPage.requests[0].surface,'humor_project');assert.equal(requestPage.requests[0].activity,'ai');assert.equal(requestPage.requests[0].attribution,undefined);assert.equal(requestPage.requests[0].derived,undefined);assert.equal(requestPage.attributionSummary,undefined);assert.equal(requestPageArgs.p_window_hours,168);assert.equal(requestPageArgs.p_status_class,'4xx');assert.equal(requestPageArgs.p_method,'SERVER_ACTION');assert.equal(requestPageArgs.p_route,'comments.create');assert.equal(requestPageArgs.p_sort_by,'http_status');assert.equal(requestPageArgs.p_sort_direction,'asc');assert.equal(requestPageArgs.p_limit,50);assert.equal(requestPageArgs.p_offset,50);
   const requestPageCallsBeforeInvalid=requestPageCalls;assert.equal((await request('/api/operations/requests?statusClass=700')).status,400);assert.equal((await request('/api/operations/requests?offset=-1')).status,400);assert.equal(requestPageCalls,requestPageCallsBeforeInvalid);
   requestPageErrorCode='PGRST202';const missingRequestHistory=await request('/api/operations/requests');assert.equal(missingRequestHistory.status,503);assert.match((await missingRequestHistory.json()).error,/20261027194435_operations_request_history\.sql/);requestPageErrorCode=null;
+  }
+  await verifyOperationsReporting();
   const chainsResponse=await request('/api/prompt-chains');assert.equal(chainsResponse.status,200);const chains=await chainsResponse.json();assert.equal(chains.chains.length,2);assert.notEqual(chains.chains[0].surface,chains.chains[1].surface);
   const responseList=await request('/api/prompt-responses?surface=humor_project&status=completed');assert.equal(responseList.status,200);assert.equal(responseList.headers.get('cache-control'),'no-store');const responsePage=await responseList.json();assert.equal(responsePage.total,1);assert.equal(responsePage.runs[0].steps,undefined);assert.equal(responseHistoryQuery!.searchParams.get('surface'),'eq.humor_project');assert.equal(responseHistoryQuery!.searchParams.get('status'),'eq.completed');
   const studioResponses=await request('/api/prompt-responses?surface=prompt_studio');assert.equal(studioResponses.status,200);assert.equal(responseHistoryQuery!.searchParams.get('surface'),'eq.prompt_studio');
@@ -404,6 +418,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const noCsrfHeaders={'Content-Type':'application/json'};
   assert.equal((await request('/api/media',{method:'POST',headers:noCsrfHeaders,body:'{}'})).status,403);assert.equal(mutations,0);
   const mutationHeaders={'Content-Type':'application/json','X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin};
+  const suggestionPath=`/api/source-memes/${id}/suggestions`;
+  for(const [path,method] of [[`/api/source-memes/${id}`,'DELETE'],[`/api/source-memes/${id}/restore`,'POST']]){
+   assert.equal((await request(path,{method,body:'{}'})).status,403);
+   assert.equal((await request(path,{method,headers:{origin:new URL(callbackUrl).origin,'X-CSRF-Token':'wrong','Content-Type':'application/json'},body:'{}'})).status,403);
+   assert.equal((await request(path,{method,headers:{origin:new URL(callbackUrl).origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},body:'{}'})).status,400);
+  }
+  assert.equal((await request(suggestionPath,{method:'POST',body:'{}'})).status,403);
+  assert.equal((await request(suggestionPath,{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'},body:'{}'})).status,403);
+  assert.equal((await request(suggestionPath,{method:'POST',headers:mutationHeaders,body:'{}'})).status,400);
    const mockImageRelinkPath='/api/mock-internet-memes/relink-images';
    assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:noCsrfHeaders})).status,403);
    assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:{...mutationHeaders,origin:'https://attacker.example'}})).status,403);
@@ -418,7 +441,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
    assert.equal((await request(mockImageRelinkPath,{method:'POST',headers:mutationHeaders})).status,502);
    mockImageRelinkRows=24;assert.equal(mockImageRelinkCalls,3);
   const imagesPage=await request('/admin/images');assert.equal(imagesPage.status,200);assert.match(await imagesPage.text(),/id="view-images"/);
-  const imageListResponse=await request('/api/images');assert.equal(imageListResponse.status,200);assert.equal(imageListResponse.headers.get('cache-control'),'private, no-store');assert.equal((await imageListResponse.json()).total,2);
+  const imageListResponse=await request('/api/images');assert.equal(imageListResponse.status,200);assert.equal(imageListResponse.headers.get('cache-control'),'private, no-store');const imageList=await imageListResponse.json();assert.equal(imageList.total,2);assert.equal(imageList.images.find((image:any)=>image.id===imageId).description,null);assert.equal(imageList.images.find((image:any)=>image.id===usedImageId).description,'An image description from the shared cache.');
   assert.equal((await (await request('/api/images?q=published')).json()).images[0].id,usedImageId);
   assert.equal((await (await request('/api/images?offset=24')).json()).images.length,0);
   assert.equal((await request('/api/images?bucket=secret')).status,400);
@@ -612,11 +635,15 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   const imageBytes=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0]);
   const generationForm=new FormData();generationForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');
   const generationResponse=await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:generationForm});assert.equal(generationResponse.status,503);assert.equal(telemetryEvents.at(-1).p_route,'caption.generate');assert.equal(telemetryEvents.at(-1).p_method,'POST');assert.equal(telemetryEvents.at(-1).p_http_status,503);assert.equal(telemetryEvents.at(-1).p_success,false);assert.equal(telemetryEvents.at(-1).p_chain_context.phase,'credentials');assert.equal(telemetryEvents.at(-1).p_chain_context.stepIndex,1);assert.equal(telemetryEvents.at(-1).p_error_category,'chain_credentials_error');assert.equal(telemetryEvents.at(-1).p_model,'gemini-primary');
+  gatewayFailure='transport';
+  const transportFailure=await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:generationForm});
+  assert.equal(transportFailure.status,502);assert.equal(telemetryEvents.at(-1).p_error_category,'prompt_studio_error');assert.equal(telemetryEvents.at(-1).p_chain_context,null);assert.equal(telemetryEvents.at(-1).p_provider_status,null);
+  gatewayFailure='credentials';
   const savedGeneration=new FormData();savedGeneration.set('savedImageId',usedImageId);const writesBeforeSavedGeneration=imageWrites.length;
   assert.equal((await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:savedGeneration})).status,503,'saved photos reach normal model preflight');assert.equal(imageWrites.length,writesBeforeSavedGeneration);
   const invalidSaved=new FormData();invalidSaved.set('savedImageId','../private');assert.equal((await request('/api/captions',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken},body:invalidSaved})).status,400);
   assert.equal((await request('/api/captions',{method:'POST',body:generationForm})).status,403);
-  assert.equal(responseWrites.length,0,'response recording belongs to Prompt Studio');assert.equal(gatewayRequests.length,2);assert.equal(gatewayRequests[0].chain_id,saveChain.id);assert.equal(gatewayRequests[0].revision,2);assert.equal(gatewayRequests[0].steps,undefined,'the client cannot replace configured prompts');
+  assert.equal(responseWrites.length,0,'response recording belongs to Prompt Studio');assert.equal(gatewayRequests.length,3);assert.equal(gatewayRequests[0].chain_id,saveChain.id);assert.equal(gatewayRequests[0].revision,2);assert.equal(gatewayRequests[0].steps,undefined,'the client cannot replace configured prompts');
   assert.equal((await request('/api/media',{method:'POST',headers:mutationHeaders,body:JSON.stringify({title:'New',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,201);
   assert.equal((await request('/api/media/'+id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({title:'Updated',creatorId:id,prompt:'A longer situation',model:'Gemini',type:'dry'})})).status,200);
   const saveForm=new FormData();saveForm.set('image',new Blob([imageBytes],{type:'image/png'}),'test.png');saveForm.set('title','Photo caption');saveForm.set('creatorId',id);saveForm.set('type','dry');saveForm.set('model','gemini-test');
@@ -631,7 +658,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal(imageWrites.length,writesBeforeClassification,'unverified classifier output must not upload the photo');
   assert.equal(mutations,mutationsBeforeClassification);assert.equal(keywordPublicationCalls.length,0);
   classificationIds=['99999999-9999-4999-8999-999999999999'];
-  const publishResponse=await request('/api/media',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin},body:saveForm});assert.equal(publishResponse.status,201);assert.equal(telemetryEvents.at(-1).p_route,'caption.publish');assert.equal(telemetryEvents.at(-1).p_http_status,201);assert.equal(telemetryEvents.at(-1).p_success,true);assert.equal(telemetryEvents.at(-1).p_model,'gemini-test');assert.equal(telemetryEvents.at(-1).p_chain_context,null);
+  const publishResponse=await request('/api/media',{method:'POST',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin},body:saveForm});assert.equal(publishResponse.status,201);assert.equal(telemetryEvents.at(-1).p_route,'caption.publish');assert.equal(telemetryEvents.at(-1).p_http_status,201);assert.equal(telemetryEvents.at(-1).p_success,true);assert.equal(telemetryEvents.at(-1).p_model,null);assert.equal(telemetryEvents.at(-1).p_chain_context,null);
   assert.equal((await publishResponse.json()).id,id);
   assert.equal(classificationRequests.at(-1).caption,'Photo caption');assert.equal(classificationRequests.at(-1).image.base64,Buffer.from(imageBytes).toString('base64'));
   assert.equal(keywordPublicationCalls.length,1);assert.equal(automaticKeywordWrites,1);
@@ -655,6 +682,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal(automaticKeywordWrites,2);
   assert.equal((await request('/api/media/'+id,{method:'DELETE',headers:{'X-CSRF-Token':session.csrfToken,origin:new URL(callbackUrl).origin}})).status,200);assert.equal(mutations,5);
   role='user';assert.equal((await request('/api/dashboard')).status,403);assert.equal((await request('/api/operations/requests')).status,403);
+  for(const [path,method] of [[`/api/source-memes/${id}`,'DELETE'],[`/api/source-memes/${id}/restore`,'POST']])assert.equal((await request(path,{method,headers:mutationHeaders,body:JSON.stringify({expected_revision:1})})).status,403);
   const captionCallsBeforeForbidden=linkedCaptionWrites.length;
   for(const method of ['POST','PUT','DELETE'])assert.equal((await request(method==='POST'?linkedCaptionPath:`${linkedCaptionPath}/${id}`,{method,headers:captionHeaders,body:method==='DELETE'?undefined:captionForm()})).status,403);
   assert.equal(linkedCaptionWrites.length,captionCallsBeforeForbidden);

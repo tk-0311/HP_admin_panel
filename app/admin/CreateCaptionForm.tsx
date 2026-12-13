@@ -102,7 +102,6 @@ export default function CreateCaptionForm({
     form.set('creatorId', creatorId);
     form.set('type', captionStyleAt(selected)!);
     form.set('model', options.model);
-    form.set('imageDescription', options.imageDescription);
     try {
       const response = await fetch('/api/media', {
         method: 'POST',

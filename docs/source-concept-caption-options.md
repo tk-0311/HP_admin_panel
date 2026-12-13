@@ -1,0 +1,45 @@
+# Caption choices, automatic styles and keywords
+
+Applied and verified **2026-12-12 (America/New_York)** in production Supabase project **`apbmaxmpvkaltywewlsh`**. [Migration `20261213015819_source_concept_caption_options`](../../HumorProject_personal/supabase/migrations/20261213015819_source_concept_caption_options.sql) is **applied and verified**. It follows the applied [multiple-publications migration](../../HumorProject_personal/supabase/migrations/20261213015814_source_concept_multiple_publications.sql). The user explicitly approved enabling automatic caption styles and keywords after the two production migrations were presented. The applied migrations created no posts, ran no AI and rewrote no existing draft rows.
+
+A new News/Events draft can contain up to three images with three caption choices per image. Admin displays each image once, with caption text and checkboxes underneath. The **Edit caption** control shares the caption's row on the right; its editor opens underneath. Captions have no visible option numbers or style selector. AI assigns each caption its own style and zero to four relevant IDs from the active shared keyword catalog. Selecting two captions on the same image produces two distinct image/caption memes when published.
+
+## Persistence contract
+
+This extension adds no tables, seeds or data backfill. It widens three existing checks on `public.source_concept_drafts`:
+
+| Named check | Prepared contract |
+| --- | --- |
+| `source_concept_drafts_options_check` | JSON array of 0–9 options, `pg_column_size(options) <= 60000`. |
+| `source_concept_drafts_check1` | Ready/published rows require 1–9 options, a recommended image UUID and a model. |
+| `source_concept_drafts_selected_index_check` | Compatibility first-selection index 0–8. |
+
+New classified options have exactly `{image_id,image_path,image_updated_at,caption,reason,style,keyword_ids}`. Legacy callers can still finish options in the original five-key format. Each completed array must use one format consistently. A draft has at most three distinct image IDs and three options per ID. Every occurrence of an image ID carries the exact same path and timestamp string. Flat option order and indices remain stable. Captions are distinct after Unicode NFKC/case/whitespace normalization.
+
+The current-image helper accepts 1–9 options and checks every saved version. The finalizer retains claimant/token/six-minute lease, source content hash/window, recommended-first-image, model and current-image-access checks. It validates classified styles and up to four distinct active catalog UUID strings per caption under the same catalog lock used by Admin keyword management. Generated captions remain single-line, at most seven whitespace-separated words/280 Unicode characters; reasons remain 1–400 characters. Existing publisher limits of a 200-character saved path and `jpg`, `png` or `webp` extension remain. Image rows are locked once each in UUID order. A failure persists none of the options.
+
+Metadata belongs to the draft until publication; saving/classifying a draft creates no published keyword assignments. The automatic publisher later uses each selected caption's stored style and creates `source = 'ai'` keyword assignments atomically for newly inserted generations. Existing/deduplicated generations and Admin corrections retain their existing assignments. See the [publication contract](source-concept-multiple-publications.md).
+
+## Classifying existing or edited captions
+
+`admin_get_source_caption_metadata_context(p_job_id uuid) → {id,revision,options,source_snapshot,chain_id,chain_revision}` is a guarded read-only RPC. It requires a current, eligible, ready draft and accessible unchanged saved images before paid classification. It returns the original source/image/caption facts and the generation chain's current saved canonical revision, with no lease token or audit identity. Classifying existing options uses exact existing image/caption pairs; it must not generate new images, rewrite wording, reorder options or add caption slots. The original generation chain/model snapshots remain intact.
+
+`admin_update_source_concept_draft_metadata(p_job_id uuid,p_expected_revision integer,p_captions text[],p_metadata jsonb) → uuid` atomically saves wording with matching classification. `p_metadata` is a positional array of exactly one `{style,keyword_ids}` object per saved caption. Images, image versions, reasons, count and order cannot change through this RPC. It validates expected revision, current source eligibility/hash, current images, distinct single-line human captions of 1–280 Unicode characters, and each current active keyword ID under the shared catalog lock. Human edits do not inherit the generated seven-word limit. An empty keyword list is valid. Classification or persistence failure leaves the saved draft unchanged.
+
+The older `admin_update_source_concept_draft(...,p_captions text[])` remains compatible. If any caption wording changes through that old API, it strips classification from the entire array, preserving a consistent five-key shape. It never silently leaves old style/keywords attached to edited text. A no-op text update keeps valid metadata. After capability activation, every source publication path requires saved per-caption metadata, so an older draft or changed legacy caption must be classified before publishing.
+
+Existing drafts are not automatically expanded, classified or regenerated by setup. They remain readable. Explicit classification adds styles and keywords to their existing captions without changing the images/text/count; explicit generation/regeneration creates a new set of caption choices. A later deleted/deactivated keyword can be recovered by refreshing classification, without replacing captions or images.
+
+## Capability and privileges
+
+`admin_get_source_draft_capabilities() → {caption_options_per_image:3,max_images:3,max_options:9,caption_metadata:true}` is committed atomically with the complete persistence/classification extension. Compatible Admin code reads this capability before AI. Missing capabilities keep installed legacy generation behavior. Saved News/Events prompt updates and Studio validators must support both old callers and the requested per-caption metadata contract before this flag is enabled.
+
+Public wrappers are `SECURITY INVOKER`; private implementations are guarded `SECURITY DEFINER`, with an empty search path throughout. The context/capability reads are STABLE. New RPC execution is granted only to authenticated callers and requires the existing Admin guard; execution is revoked from `PUBLIC`, anonymous and service-role callers. No direct table grant or broader role permission is added. Existing finalizer/editor ACLs are preserved by replacement. The non-client image helper, metadata validator and source-specific insertion-result helper remain unavailable to authenticated callers.
+
+The capability migration affects ten functions: current-image/finalizer/legacy-editor replacements; new context and metadata-editor RPC pairs; replacement legacy batch delegation to the automatic publisher; and the capability RPC pair. The legacy four-argument publisher remains callable for compatibility, but its style argument can no longer override classification after this migration. Read-only receipts retain each published caption's actual style, while compatibility fields retain the first selected choice.
+
+## Verification and activation
+
+The original check names/bounds and source-draft signatures come from read-only live verification. Further read-only production inspection verified existing keyword assignment columns, accepted `ai` source attribution, the shared `meme-keywords:catalog` lock and canonical publication identity/dedup behavior. Independent review and offline parsing passed for both pending files: 20 + 17 SQL statements, 9 + 10 function definitions, 5 + 5 PL/pgSQL bodies and the dependency DO block. The proposed functions themselves have not run live; parsing/static review cannot prove live RLS, concurrency, provider output or transactional behavior. Preparation executes no SQL writes, backfills, fixture-writing tests, Auth/Storage mutation, live AI or publication.
+
+The four News/Events prompt-text changes were saved and verified first (News revision 3, Events revision 2); see the [applied prompt record](../../prompt_chain/chains/proposed/README.md). The user then approved the database activation. Recorded migrations are **20261213015814_source_concept_multiple_publications → 20261213015819_source_concept_caption_options**, with capability enabled last. Local Admin/Studio code and the signed-in page read this live capability successfully. Existing drafts retain their original choices: Assign styles and keywords classifies their saved text/images, while Generate caption options prepares fresh alternatives when existing retry rules permit. New generation requests now ask for three captions per image and per-caption style/keyword metadata. The capability returns `{caption_options_per_image:3,max_images:3,max_options:9,caption_metadata:true}`.

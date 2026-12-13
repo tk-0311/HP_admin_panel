@@ -54,7 +54,7 @@ export default function ImageLinkedRecords({ image, csrf, revision, onClose, onC
   }
 
   return <dialog ref={dialog} className="image-linked-dialog" aria-labelledby="linked-records-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header className="image-linked-dialog-header"><div><h2 id="linked-records-title">Captions and linked records</h2><p>{image.name.split('/').at(-1)}</p></div><button type="button" className="button button-quiet" disabled={busy} onClick={onClose} aria-label="Close linked captions">Close ×</button></header>
+    <header className="image-linked-dialog-header"><div><h2 id="linked-records-title">Captions and linked records</h2><p>Image ID: <code>{image.id}</code></p></div><button type="button" className="button button-quiet" disabled={busy} onClick={onClose} aria-label="Close linked captions">Close ×</button></header>
     <div className="image-linked-dialog-body">
     <div className="image-linked-overview"><img src={libraryImageUrl(image)} alt="Image used by the linked records" /><div><p>Create and manage captions, drafts, and their photos.</p><p>Profile, community-post and Prompt Studio usage is shown for reference.</p>
       {image.bucket === 'caption-images' && <div className="form-actions"><button type="button" className="button button-dark" disabled={busy || editor !== null} onClick={() => { setEditor('new'); setMessage(''); setMutationError(''); }}>Create caption</button><button type="button" className="button button-quiet" disabled={busy || editor !== null} onClick={() => { setEditor('new-draft'); setMessage(''); setMutationError(''); }}>Create draft</button></div>}

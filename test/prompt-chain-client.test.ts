@@ -57,6 +57,22 @@ test('service configuration rejects public HTTP, embedded credentials, queries a
   assert.equal(promptChainOrigin(), 'https://prompt-chain-chi.vercel.app'); assert.equal(promptChainOrigin('http://localhost:4400'), 'http://localhost:4400');
   for (const value of ['http://provider.example.org', 'https://user:secret@example.org', 'https://example.org/path', 'https://example.org?key=secret']) assert.throws(() => promptChainOrigin(value));
 });
+test('concept transport signs the selected saved chain revision and preserves supplied template IDs', async () => {
+  process.env.AI_MODEL_ENCRYPTION_KEY = secret;
+  const templates = [{ id: crypto.randomUUID(), name: 'Meme image', description: 'A person weighing two choices.', required_lines: 1 }];
+  const payload = { chain_id: chain.id, revision: chain.revision, source_context: '{"kind":"article","body":"The library is adding desks."}', templates };
+  let calls = 0;
+  const transport = (async (url, init) => {
+    calls++; assert.equal(new URL(String(url)).pathname, '/api/v1/source-concepts');
+    const raw = String(init?.body), request = new Request(String(url), init);
+    assert.equal(verifyServiceRequest(request, raw, secret), 'test-user-token');
+    assert.deepEqual(JSON.parse(raw), { ...payload, version: 1 });
+    assert.equal(init?.cache, 'no-store'); assert.equal(init?.redirect, 'error');
+    return Response.json({ version: 1, suggestions: [] });
+  }) as typeof fetch;
+  await callPromptChain(client, '/api/v1/source-concepts', payload, transport);
+  assert.equal(calls, 1);
+});
 test('application source contains no direct provider transports', () => {
   for (const file of ['ai-provider.ts', 'generate-captions.ts', 'prompt-chain-client.ts']) assert.doesNotMatch(readFileSync(new URL(`../lib/${file}`, import.meta.url), 'utf8'), /generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com|api\.x\.ai/);
   // Keep the actual installed Supabase SDK in the test dependency graph.

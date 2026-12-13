@@ -1,6 +1,6 @@
 export const IMAGE_BUCKETS = ['caption-images', 'profile-photos', 'profile pictures'] as const;
 export type ImageBucket = typeof IMAGE_BUCKETS[number];
-export type LibraryImage = { id: string; bucket: ImageBucket; name: string; size: number | null; mime: string | null; createdAt: string; updatedAt: string; references: number };
+export type LibraryImage = { id: string; bucket: ImageBucket; name: string; size: number | null; mime: string | null; createdAt: string; updatedAt: string; references: number; description?: string | null };
 export type ImageLinkedRecord = { kind: 'caption' | 'draft' | 'profile' | 'post' | 'chain_run' | 'chain_step'; position?: number | null; id: string; creator: string; createdAt: string | null; status: string; content: string | null; style: string | null; captions: string[] | null; publishedId: string | null; truncated: boolean };
 export function replacementImageUuid(value: string): string {
   const id = value.trim().replace(/\.(jpe?g|png|webp|gif)$/i, '').toLowerCase();

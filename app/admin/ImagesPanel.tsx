@@ -1,16 +1,68 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { IMAGE_BUCKETS, libraryImageUrl, type ImageBucket, type LibraryImage } from '../../lib/image-library';
 import { IMAGE_TYPES, imageFileError, type ImageType } from '../../lib/caption-generation';
 import ImageLinkedRecords from './ImageLinkedRecords';
 import SavedImagePicker from './SavedImagePicker';
 import type { SavedImage } from '../../lib/saved-images';
+import { runImageDescriptions } from '../../lib/image-description-run-client';
 
 function ImagePreview({ image }: { image: LibraryImage }) {
   const [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
   return failed ? <button className="button button-quiet" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>Retry preview</button>
-    : <img src={`${libraryImageUrl(image)}&retry=${attempt}`} alt={image.name.split('/').at(-1) ?? 'Stored image'} loading="lazy" onError={() => setFailed(true)} />;
+    : <img src={`${libraryImageUrl(image)}&retry=${attempt}`} alt={`Stored image ${image.id}`} loading="lazy" onError={() => setFailed(true)} />;
+}
+
+function ImageDescription({ description }: { description?: string | null }) {
+  const [expanded, setExpanded] = useState(false);
+  const textId = useId();
+  const characters = Array.from(description ?? '');
+  const shortened = characters.length > 180;
+  return <section className="image-library-description" aria-label="Image description">
+    <h3>Description</h3>
+    <p id={textId} className={`image-library-description-text${description ? '' : ' is-empty'}`}>
+      {description ? expanded || !shortened ? description : `${characters.slice(0, 180).join('').trimEnd()}…` : 'No description yet.'}
+    </p>
+    {shortened && <button type="button" className="image-library-description-toggle" aria-expanded={expanded} aria-controls={textId} onClick={() => setExpanded(value => !value)}>{expanded ? 'Show less' : 'Show full description'}</button>}
+  </section>;
+}
+
+function ImageIdentity({ id }: { id: string }) {
+  const value = useRef<HTMLElement>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
+
+  useEffect(() => {
+    if (copyState !== 'copied') return;
+    const timer = window.setTimeout(() => setCopyState('idle'), 2500);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopyState('copied');
+    } catch {
+      const selection = window.getSelection();
+      if (value.current && selection) {
+        const range = document.createRange();
+        range.selectNodeContents(value.current);
+        selection.removeAllRanges(); selection.addRange(range);
+      }
+      setCopyState('manual');
+    }
+  }
+
+  return <div className="image-library-identity">
+    <div className="image-library-id-heading"><h2>Image ID</h2>
+      <button type="button" className="image-library-copy-id" aria-label={`Copy image ID ${id}`} onClick={() => void copy()}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></svg>
+        {copyState === 'copied' ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+    <code ref={value} className="image-library-id">{id}</code>
+    <span className={`image-library-copy-feedback${copyState === 'manual' ? ' is-visible' : ''}`} role="status">{copyState === 'copied' ? 'Image ID copied.' : copyState === 'manual' ? 'Image ID selected. Press ⌘C or Ctrl+C to copy.' : ''}</span>
+  </div>;
 }
 
 export default function ImagesPanel({ csrf }: { csrf: string }) {
@@ -18,6 +70,7 @@ export default function ImagesPanel({ csrf }: { csrf: string }) {
   const [search, setSearch] = useState(''), [offset, setOffset] = useState(0), [revision, setRevision] = useState(0);
   const [images, setImages] = useState<LibraryImage[]>([]), [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
+  const [describing, setDescribing] = useState(false);
   const [error, setError] = useState(''), [message, setMessage] = useState('');
   const [editing, setEditing] = useState<LibraryImage | null>(null), [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
@@ -78,11 +131,21 @@ export default function ImagesPanel({ csrf }: { csrf: string }) {
       () => { resetEditor(); setSearch(''); setOffset(0); });
   }
   function remove(image: LibraryImage) {
-    if (!window.confirm(`Permanently delete ${image.name.split('/').at(-1)} from Supabase Storage? This cannot be undone.`)) return;
+    if (!window.confirm(`Permanently delete image ${image.id} from Supabase Storage? This cannot be undone.`)) return;
     void mutate(`/api/images/${image.id}`, 'DELETE', undefined, 'Image deleted from Supabase Storage.', () => {
       if (editing?.id === image.id) resetEditor();
       if (images.length === 1 && offset > 0) setOffset(value => Math.max(0, value - 24));
     });
+  }
+  async function fillDescriptions() {
+    if (inFlight.current || bucket !== 'caption-images') return;
+    inFlight.current = true; setBusy(true); setDescribing(true); setError(''); setMessage('Starting image descriptions…');
+    try {
+      const result = await runImageDescriptions(csrf, progress => setMessage(`Image descriptions: ${progress.processed} saved, ${progress.cached} already cached, ${progress.failed} failed.`));
+      setMessage(`Image descriptions: ${result.processed} saved, ${result.cached} already cached, ${result.failed} failed. ${result.failed ? 'The run stopped after an image failed.' : result.done ? 'No more eligible images or the daily limit was reached.' : 'Stopped after 100 images.'}`);
+      setRevision(value => value + 1);
+    } catch (cause) { setError((cause as Error).message); }
+    finally { inFlight.current = false; setBusy(false); setDescribing(false); }
   }
 
   return <div className="image-library">
@@ -90,10 +153,11 @@ export default function ImagesPanel({ csrf }: { csrf: string }) {
       <label>Image bucket<select value={bucket} disabled={busy} onChange={event => { setBucket(event.target.value as ImageBucket); setOffset(0); resetEditor(); }}>{IMAGE_BUCKETS.map(value => <option key={value}>{value}</option>)}</select></label>
       <label>Search storage paths<input type="search" value={search} maxLength={200} disabled={busy} placeholder="Find an image…" onChange={event => { setSearch(event.target.value); setOffset(0); resetEditor(); }} /></label>
       <button className="button button-quiet" disabled={busy || loading} onClick={() => setRevision(value => value + 1)}>Refresh images</button>
+      {bucket === 'caption-images' && <button type="button" className="button button-dark" disabled={busy || loading} onClick={() => void fillDescriptions()}>{describing ? 'Filling descriptions…' : 'Fill missing descriptions'}</button>}
     </div>
     <form className="panel image-library-editor" onSubmit={save} aria-labelledby="image-editor-title">
       <div><h2 id="image-editor-title">{editing ? 'Replace image' : 'Upload an image'}</h2>
-        <p>{editing ? `Replacing ${editing.name}. Its storage path and linked captions stay connected.` : `Upload a photo to ${bucket}. This saves the image without creating a caption.`}</p>
+        <p>{editing ? `Replacing image ${editing.id}. Its linked captions stay connected.` : `Upload a photo to ${bucket}. This saves the image without creating a caption.`}</p>
         {editing && <p>{editing.references ? `Used by ${editing.references} caption, draft, profile, or post record(s). Replacing it changes the photo for those records.` : 'This image is not linked to a caption, draft, profile, or post.'}</p>}
         <label htmlFor="library-image-file">{editing ? `New file (${editing.mime})` : 'Choose a photo'}<input ref={fileInput} id="library-image-file" type="file" accept={editing?.mime ?? IMAGE_TYPES.join(',')} disabled={busy} onChange={event => selectFile(event.target.files?.[0] ?? null)} /></label>
         <p>JPEG, PNG, or WebP · up to 3 MB. Identical uploads reuse the saved image, even with a different filename. Replacements use the same file format.</p>
@@ -109,18 +173,22 @@ export default function ImagesPanel({ csrf }: { csrf: string }) {
     <p className="chain-response-help">Images in use are protected from deletion. Remove their linked captions, drafts, profile photos, or posts first.</p>
     <div className="image-library-grid" aria-label="Stored images" aria-busy={loading}>
       {!loading && !images.length && <p className="panel empty-state">{search ? 'No images match your search.' : 'No images in this bucket yet.'}</p>}
-      {images.map(image => <article className="panel image-library-card" key={`${image.id}-${image.updatedAt}`}>
+      {images.map(image => <article className="panel image-library-card" aria-label={`Image ${image.id}`} key={`${image.id}-${image.updatedAt}`}>
         <div className="image-library-preview"><ImagePreview image={image} /></div>
-        <div className="image-library-card-copy"><h2>{image.name.split('/').at(-1)}</h2><p className="image-library-path">{image.name}</p>
-          <p className="image-library-path">Image ID: {image.id}</p>
-          <p>{image.mime || 'Image'} · {image.size === null ? 'Size unknown' : `${Math.max(1, Math.round(image.size / 1024)).toLocaleString()} KB`}</p>
-          <p>Updated {new Date(image.updatedAt).toLocaleString()}</p>
-          <button type="button" className="image-reference-toggle" aria-haspopup="dialog" aria-label={`Manage captions and linked records for ${image.name.split('/').at(-1)}`} onClick={() => setLinkedImage(image)}>
-            {image.references ? `In use · ${image.references} linked record(s)` : 'Not in use · Manage captions'}
+        <div className="image-library-card-copy">
+          <div className="image-library-summary"><span className="image-library-usage"><span aria-hidden="true" />{image.references ? `In use · ${image.references} linked record${image.references === 1 ? '' : 's'}` : 'Not in use'}</span>
+            <span className="image-library-file-details">{image.mime?.replace(/^image\//, '').toUpperCase() || 'Image'} · {image.size === null ? 'Size unknown' : `${Math.max(1, Math.round(image.size / 1024)).toLocaleString()} KB`}</span>
+          </div>
+          <ImageIdentity id={image.id} />
+          {image.bucket === 'caption-images' && <ImageDescription description={image.description} />}
+          <p className="image-library-updated">Updated <time dateTime={image.updatedAt} title={new Date(image.updatedAt).toLocaleString()}>{new Date(image.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</time></p>
+          <button type="button" className="image-reference-toggle" disabled={busy} aria-haspopup="dialog" aria-label={`Manage captions and linked records for image ${image.id}`} onClick={() => setLinkedImage(image)}>
+            <span>Manage captions</span><span aria-hidden="true">→</span>
           </button>
-          <div className="image-library-actions"><a className="text-link" href={libraryImageUrl(image)} target="_blank" rel="noopener noreferrer">View image ↗</a>
+        </div>
+        <div className="image-library-actions"><a className="text-link" href={libraryImageUrl(image)} target="_blank" rel="noopener noreferrer">View image ↗</a>
             <button className="text-link" disabled={busy || !IMAGE_TYPES.includes(image.mime as ImageType)} onClick={() => { resetEditor(); setEditing(image); setError(''); fileInput.current?.scrollIntoView({ behavior: 'auto', block: 'center' }); fileInput.current?.focus(); }}>Replace</button>
-            <button className="text-link signup-domain-delete" disabled={busy || image.references > 0} title={image.references ? 'Remove linked records before deleting this image.' : undefined} onClick={() => remove(image)}>Delete</button></div>
+            <button className="text-link image-library-delete" disabled={busy || image.references > 0} title={image.references ? 'Remove linked records before deleting this image.' : undefined} onClick={() => remove(image)}>Delete</button>
         </div>
       </article>)}
     </div>

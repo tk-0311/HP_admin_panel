@@ -1,0 +1,39 @@
+name: Daily saved-image descriptions
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+      timezone: "America/New_York"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-image-descriptions
+  cancel-in-progress: false
+
+jobs:
+  describe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out Admin repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test unattended runner
+        run: node --test scripts/backfill-image-descriptions.test.mjs
+
+      - name: Describe saved images missing descriptions
+        env:
+          IMAGE_DESCRIPTION_JOB_URL: ${{ secrets.IMAGE_DESCRIPTION_JOB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          IMAGE_DESCRIPTION_ADMIN_EMAIL: ${{ secrets.IMAGE_DESCRIPTION_ADMIN_EMAIL }}
+          IMAGE_DESCRIPTION_ADMIN_PASSWORD: ${{ secrets.IMAGE_DESCRIPTION_ADMIN_PASSWORD }}
+        run: node scripts/backfill-image-descriptions.mjs

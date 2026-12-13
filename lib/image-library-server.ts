@@ -17,6 +17,39 @@ async function readImage(client: SupabaseClient, id: string): Promise<LibraryIma
   return data;
 }
 
+function imageVersion(value: unknown): string {
+  const match = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const seconds = match ? Date.parse(`${match[1]}${match[3]}`) : NaN;
+  if (!match || !Number.isFinite(seconds)) throw new HttpError(502, 'The saved image description data is invalid.');
+  // Normalize timezone and fractional formatting without losing PostgreSQL's
+  // microseconds, which Date.parse alone would truncate to milliseconds.
+  return `${seconds}:${(match[2] ?? '').padEnd(6, '0')}`;
+}
+
+async function withImageDescriptions(client: SupabaseClient, images: LibraryImage[]): Promise<LibraryImage[]> {
+  if (!Array.isArray(images) || images.length > 24) throw new HttpError(502, 'The image library returned invalid data.');
+  const captions = images.filter(image => image.bucket === 'caption-images');
+  const descriptions = new Map<string, string>();
+  if (captions.length) {
+    const versions = new Map(captions.map(image => [image.id, imageVersion(image.updatedAt)]));
+    const { data, error } = await client.from('caption_image_description_sources')
+      .select('image_id,image_updated_at,caption_image_descriptions!inner(description)').in('image_id', [...versions.keys()]);
+    if (error) throw new HttpError(['42P01', '42703', 'PGRST200', 'PGRST204', 'PGRST205'].includes(error.code) ? 503 : 502, 'Saved image descriptions could not be loaded. Please try again.');
+    if (!Array.isArray(data)) throw new HttpError(502, 'The saved image description data is invalid.');
+    for (const row of data) {
+      if (!versions.has(row.image_id)) continue;
+      if (imageVersion(row.image_updated_at) !== versions.get(row.image_id)) continue;
+      const cached = row.caption_image_descriptions as unknown;
+      const description = cached && typeof cached === 'object' && !Array.isArray(cached) ? (cached as { description?: unknown }).description : undefined;
+      if (typeof description !== 'string' || !description.trim() || description.length > 10000 || descriptions.has(row.image_id)) {
+        throw new HttpError(502, 'The saved image description data is invalid.');
+      }
+      descriptions.set(row.image_id, description);
+    }
+  }
+  return images.map(image => ({ ...image, description: descriptions.get(image.id) ?? null }));
+}
+
 async function imageForm(request: Request) {
   if (!request.headers.get('content-type')?.startsWith('multipart/form-data')) throw new HttpError(400, 'Choose an image to upload.');
   const limit = MAX_IMAGE_BYTES + 8192;
@@ -79,11 +112,11 @@ export async function imageLibraryResponse(request: Request, client: SupabaseCli
     }
     const { data, error } = await client.rpc('admin_list_storage_images', { p_bucket: filters.bucket, p_search: filters.search, p_offset: filters.offset });
     if (error || !data) throw new HttpError(503, 'The image library is unavailable. Please try again.');
-    return json(data);
+    return json({ ...data, images: await withImageDescriptions(client, data.images) });
   }
   if (match && method === 'GET') {
     const image = await readImage(client, match[1]);
-    if (!match[2]) return json({ image });
+    if (!match[2]) return json({ image: (await withImageDescriptions(client, [image]))[0] });
     const { data, error } = await client.storage.from(image.bucket).createSignedUrl(image.name, 60);
     if (error || !data?.signedUrl) throw new HttpError(502, 'Could not open this image.');
     return new Response(null, { status: 307, headers: { ...headers, Location: data.signedUrl } });

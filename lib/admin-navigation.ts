@@ -4,14 +4,20 @@ export const SIGNUP_DOMAINS_PATH = '/admin/signup-domains';
 export const WHITELISTED_EMAILS_PATH = '/admin/whitelisted-emails';
 export const IMAGES_PATH = '/admin/images';
 export const KEYWORDS_PATH = '/admin/keywords';
+export const SOURCES_PATH = '/admin/sources';
+export const COMMENTS_PATH = '/admin/comments';
+export const REPORTS_PATH = '/admin/reports';
 export const ADMIN_VIEW_LABELS = {
-  overview: 'Overview', media: 'Generations', images: 'Images', keywords: 'Keywords',
+  overview: 'Overview', media: 'Generations', comments: 'Comments', reports: 'Reports', images: 'Images', keywords: 'Keywords', sources: 'News & Events',
   'prompt-responses': 'Chain responses', models: 'Models', people: 'People',
   signals: 'Community signals', operations: 'Operations', 'signup-domains': 'Signup domains', 'whitelisted-emails': 'Whitelisted emails',
 } as const;
 export type AdminView = keyof typeof ADMIN_VIEW_LABELS;
 
 export function adminView(pathname: string, hash: string): AdminView {
+  if (pathname === COMMENTS_PATH || pathname === `${COMMENTS_PATH}/`) return 'comments';
+  if (pathname === REPORTS_PATH || pathname === `${REPORTS_PATH}/`) return 'reports';
+  if (pathname === SOURCES_PATH || pathname === `${SOURCES_PATH}/`) return 'sources';
   if (pathname === IMAGES_PATH || pathname === `${IMAGES_PATH}/`) return 'images';
   if (pathname === KEYWORDS_PATH || pathname === `${KEYWORDS_PATH}/`) return 'keywords';
   if (pathname === RESPONSE_HISTORY_PATH || pathname === `${RESPONSE_HISTORY_PATH}/`) return 'prompt-responses';
@@ -23,6 +29,17 @@ export function adminView(pathname: string, hash: string): AdminView {
 
 // An explicit allowlist keeps sign-in return URLs inside the admin application.
 export function adminDestination(value: unknown): string {
+  if (typeof value === 'string') {
+    const match = value.match(/^\/admin\/(comments|reports)(?:\/?|\?generation_id=([0-9a-f-]{36}))$/i);
+    if (match) {
+      const path = match[1].toLowerCase() === 'comments' ? COMMENTS_PATH : REPORTS_PATH;
+      if (!match[2]) return path;
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(match[2])) return `${path}?generation_id=${match[2].toLowerCase()}`;
+    }
+  }
+  if (value === '/admin#comments') return COMMENTS_PATH;
+  if (value === '/admin#reports') return REPORTS_PATH;
+  if (value === SOURCES_PATH || value === `${SOURCES_PATH}/` || value === '/admin#sources') return SOURCES_PATH;
   if (value === '/admin#prompts') return value;
   if (value === IMAGES_PATH || value === `${IMAGES_PATH}/` || value === '/admin#images') return IMAGES_PATH;
   if (value === KEYWORDS_PATH || value === `${KEYWORDS_PATH}/` || value === '/admin#keywords') return KEYWORDS_PATH;

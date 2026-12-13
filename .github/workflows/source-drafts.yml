@@ -1,0 +1,38 @@
+name: Prepare News and Events drafts
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-drafts
+  cancel-in-progress: false
+
+jobs:
+  drafts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out Admin repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test unattended runner
+        run: node --test scripts/generate-source-drafts.test.mjs
+
+      - name: Prepare drafts for all ready sources
+        env:
+          SOURCE_DRAFT_JOB_URL: ${{ secrets.SOURCE_DRAFT_JOB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          SOURCE_DRAFT_ADMIN_EMAIL: ${{ secrets.SOURCE_DRAFT_ADMIN_EMAIL }}
+          SOURCE_DRAFT_ADMIN_PASSWORD: ${{ secrets.SOURCE_DRAFT_ADMIN_PASSWORD }}
+        run: node scripts/generate-source-drafts.mjs

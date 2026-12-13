@@ -1,9 +1,15 @@
+import { moderationAdminResponse } from '../../../lib/moderation-server';
 import { randomUUID } from 'node:crypto';
+import { attributeOperationsHistory, attributeOperationsMetrics } from '../../../lib/operation-attribution';
+import { adminOperationName, noteAdminTelemetry, noteAdminTelemetryError, trackAdminRequest } from '../../../lib/admin-telemetry';
 import { imageFingerprint, uploadUniqueImage } from '../../../lib/image-deduplication';
 import { getCaptionImageDescription, saveCaptionImageDescription } from '../../../lib/caption-image-descriptions';
-import { ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
+import { ensureImageDescriptionCache } from '../../../lib/image-description-cache-setup';
+import { assertImageInputUnchanged, ImageSelectionError, resolveImageInput, savedImagesResponse } from '../../../lib/saved-images';
 import { imageLibraryResponse } from '../../../lib/image-library-server';
 import { keywordAdminResponse } from '../../../lib/keywords-server';
+import { sourceMemesResponse } from '../../../lib/source-memes-server';
+import { sourceSuggestionsResponse } from '../../../lib/source-suggestions-server';
 import { captionImageResponse, captionImageSource } from '../../../lib/caption-image';
 import { NextResponse } from 'next/server';
 import { requireAdmin, checkCsrf, normalizeProfile, HttpError, logout } from '../../../lib/server';
@@ -26,10 +32,30 @@ import { ProviderError } from '../../../lib/ai-provider';
 import { ChainFailure, telemetryChainContext, type ChainFailureContext } from '../../../lib/chain-diagnostics';
 export const dynamic='force-dynamic';
 export const maxDuration=300;
-async function handle(request:Request) {
+async function handle(request:Request):Promise<Response> {
+ const startedAt=performance.now();
  try {
- const {client,profile,csrf}=await requireAdmin(); const path=new URL(request.url).pathname, method=request.method;
+  const admin=await requireAdmin(),path=new URL(request.url).pathname;
+  if(path==='/api/operations' || path.startsWith('/api/operations/') || ['HEAD','OPTIONS'].includes(request.method)) return authenticatedHandle(request,admin);
+  const route=adminOperationName(path,request.method),activity: 'request' | 'ai'=route==='caption.generate' || /^source\.(generate|suggestions|draft\.(metadata|choices))$/.test(route)?'ai':'request';
+  return await trackAdminRequest(admin.client,{route,activity,method:request.method,startedAt},()=>authenticatedHandle(request,admin));
+ } catch(error) {return NextResponse.json({error:error instanceof HttpError?error.message:'Request failed.'},{status:error instanceof HttpError?error.status:500,headers:{'Cache-Control':'no-store'}});}
+}
+async function authenticatedHandle(request:Request,{client,profile,csrf}:Awaited<ReturnType<typeof requireAdmin>>):Promise<Response> {
+ try {
+ const path=new URL(request.url).pathname, method=request.method;
  const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
+ if(path==='/api/comments' || path.startsWith('/api/comments/') || path==='/api/reports' || path.startsWith('/api/reports/')) {
+  if(!['GET','POST'].includes(method)) throw new HttpError(405,'Method not allowed.');
+  if(method!=='GET') await checkCsrf(request,csrf);
+  return moderationAdminResponse(request,client);
+ }
+ if(path==='/api/source-memes' || path.startsWith('/api/source-memes/')) {
+  if(!['GET','POST','PUT','DELETE'].includes(method)) throw new HttpError(405,'Method not allowed.');
+  if(method!=='GET') await checkCsrf(request,csrf);
+  if(path.endsWith('/suggestions')) return await sourceSuggestionsResponse(request,client,profile.user_id);
+  return await sourceMemesResponse(request,client,undefined,profile.user_id);
+ }
  if((path==='/api/saved-images' || path.startsWith('/api/saved-images/')) && method==='GET') return await savedImagesResponse(request,client,profile.user_id,['caption-images','profile-photos','profile pictures']);
  if(path==='/api/images' || path.startsWith('/api/images/')) {
   if(!['GET','POST','PUT','DELETE'].includes(method)) throw new HttpError(405,'Method not allowed.');
@@ -41,19 +67,11 @@ async function handle(request:Request) {
   if(method!=='GET') await checkCsrf(request,csrf);
   return await keywordAdminResponse(request,client);
  }
- const recordTelemetry=async(event:{route:string;method:'POST';success:boolean;httpStatus:number;durationMs:number;errorCategory?:string;providerStatus?:number;model?:string;chainContext?:ChainFailureContext})=>{
-  try{
-   const {error}=await client.rpc('record_app_telemetry_v3',{
-    p_route:event.route,p_method:event.method,p_success:event.success,p_duration_ms:Math.min(120000,Math.max(0,Math.round(event.durationMs))),p_http_status:event.httpStatus,p_error_category:event.errorCategory??null,p_provider_status:event.providerStatus??null,p_model:event.model&&event.model.length<=100?event.model:null,p_chain_context:event.success?null:telemetryChainContext(event.chainContext),
-   });
-   if(error)console.warn('[admin-telemetry] Write failed:',error.code);
-  }catch{console.warn('[admin-telemetry] Write failed.');}
- };
  const withTelemetry=async(route:string,operation:()=>Promise<NextResponse>,details:()=>{providerStatus?:number;model?:string;errorCategory?:string;chainContext?:ChainFailureContext}=()=>({}))=>{
-  const startedAt=Date.now();let httpStatus=500;
-  try{const response=await operation();httpStatus=response.status;return response;}
-  catch(error){httpStatus=error instanceof HttpError?error.status:500;throw error;}
-  finally{const extra=details();await recordTelemetry({route,method:'POST',success:httpStatus>=200&&httpStatus<400,httpStatus,durationMs:Date.now()-startedAt,...extra,errorCategory:httpStatus>=400?(extra.errorCategory || 'admin_operation_error'):undefined});}
+  noteAdminTelemetry({route});
+  try{return await operation();}
+  catch(error){noteAdminTelemetryError(error);throw error;}
+  finally{noteAdminTelemetry(details());}
  };
  const loadCaptionChains=async()=>{
   const results=await Promise.all(['humor_project','admin_panel'].map(p_surface=>client.rpc('get_prompt_chain_for_surface',{p_surface,p_include_disabled:true})));
@@ -108,10 +126,13 @@ async function handle(request:Request) {
  }
  if(path==='/api/session') return json({profile:normalizeProfile(profile),csrfToken:csrf});
  if(path==='/api/operations') {
-  const windowHours=new URL(request.url).searchParams.get('window')==='7d'?168:24;
-  const {data:metrics,error}=await client.rpc('get_admin_operations_metrics',{p_window_hours:windowHours});
-  if(error) throw new HttpError(502,'Could not load operations metrics. Apply the operations telemetry migration and try again.');
-  return json(metrics);
+  const window=new URL(request.url).searchParams.get('window') || '24h';
+  if(!['24h','7d'].includes(window)) throw new HttpError(400,'Invalid metrics window.');
+  const args={p_window_hours:window==='7d'?168:24};
+  let result=await client.rpc('get_admin_operations_metrics_v2',args),legacy=false;
+  if(result.error && ['PGRST202','42883'].includes(result.error.code || '')) {legacy=true;result=await client.rpc('get_admin_operations_metrics',args);}
+  if(result.error) throw new HttpError(502,'Could not load operations metrics. Please retry.');
+  return json(attributeOperationsMetrics({...result.data,coverage:{...result.data?.coverage,legacySchema:legacy}}));
  }
  if(path==='/api/operations/requests') {
   const query=new URL(request.url).searchParams;
@@ -133,7 +154,7 @@ async function handle(request:Request) {
     || !Number.isSafeInteger(offset) || offset>1000000) {
    throw new HttpError(400,'Invalid request log filters.');
   }
-  const {data:requests,error}=await client.rpc('get_admin_operations_request_page',{
+  const args={
    p_window_hours:window==='7d'?168:24,
    p_status_class:statusClass,
    p_method:method,
@@ -142,13 +163,16 @@ async function handle(request:Request) {
    p_sort_direction:sortDirection,
    p_limit:50,
    p_offset:offset,
-  });
+  };
+  let result=await client.rpc('get_admin_operations_request_page_v2',args),legacy=false;
+  if(result.error && ['PGRST202','42883'].includes(result.error.code || '')) {legacy=true;result=await client.rpc('get_admin_operations_request_page',args);}
+  const {data:requests,error}=result;
   if(error) {
    console.error('[operations-request-history] Query failed:',error.code);
    if(['PGRST202','PGRST203','42883','42P01'].includes(error.code || '')) throw new HttpError(503,'Request history is not set up yet. Apply 20261027194435_operations_request_history.sql to the shared Supabase project.');
    throw new HttpError(502,'Could not load operation request history.');
   }
-  return json(requests);
+  return json(attributeOperationsHistory({...requests,legacySchema:legacy}));
  }
  if(path==='/api/prompt-chains') {
   const [chains,catalog]=await Promise.all([loadCaptionChains(),callPromptChain(client,'/api/v1/catalog',{})]);
@@ -280,7 +304,7 @@ async function handle(request:Request) {
   return json({id:saved});
  }
  if(path==='/api/captions' && method==='POST') {
-  let telemetryContext:ChainFailureContext={surface:'admin_panel',phase:'input_validation'};
+  let telemetryContext:ChainFailureContext|undefined={surface:'admin_panel',phase:'input_validation'};
   let telemetryCategory='validation';
   let telemetryModel:string|undefined;
   let telemetryProviderStatus:number|undefined;
@@ -294,7 +318,7 @@ async function handle(request:Request) {
   const imageBytes=Buffer.from(photo.bytes);
   const imageHash=await imageFingerprint(imageBytes);
   let cachedDescription:string|null;
-  try {cachedDescription=await getCaptionImageDescription(client,imageHash);}
+  try {await ensureImageDescriptionCache(client);cachedDescription=await getCaptionImageDescription(client,imageHash);}
   catch {throw new HttpError(503,'Saved image descriptions are unavailable. Apply the caption image description migration and try again.');}
   telemetryContext={surface:'admin_panel',phase:'chain_configuration'};telemetryCategory='chain_configuration_error';
   const configuredChain=await client.rpc('get_prompt_chain_for_surface',{p_surface:'admin_panel',p_include_disabled:false});
@@ -302,11 +326,12 @@ async function handle(request:Request) {
   if(configuredChain.error || !promptChain) throw new HttpError(503,'Configure a model for each active link in Prompt Studio before generating captions.');
   try {
    const generated=await generateWithChain(client,promptChain,'all',{mimeType:photo.mime,base64:imageBytes.toString('base64')},imageHash,(model,status)=>{telemetryModel=model;telemetryProviderStatus=status;},cachedDescription??undefined);
+   await assertImageInputUnchanged(client,photo);
    let warning='';
    if(generated.imageDescription) {
     try {
      const imagePath=photo.path??(await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;
-     if(!await saveCaptionImageDescription(client,imageHash,imagePath,generated.imageDescription)) warning='The photo description could not be cached for reuse.';
+     if(!await saveCaptionImageDescription(client,imageHash,imagePath,generated.imageDescription,photo.path?photo.updatedAt:undefined)) warning='The photo description could not be cached for reuse.';
     } catch(error) {
      console.error('[caption-image-description] Cache write failed:',(error as {code?:string}).code??'unknown');
      warning='The photo description could not be saved for reuse.';
@@ -315,7 +340,8 @@ async function handle(request:Request) {
    return json({...generated,warning});
   } catch(error) {
    if(error instanceof ChainFailure) {telemetryContext={...error.context,surface:'admin_panel'};telemetryCategory=error.errorCategory;telemetryModel=error.model;telemetryProviderStatus=error.status;return json({error:error.message,failedLink:telemetryChainContext(telemetryContext)},error.httpStatus);}
-   if(error instanceof ProviderError) return json({error:error.message},502);
+   if(error instanceof ProviderError) {telemetryContext=undefined;telemetryCategory='prompt_studio_error';telemetryProviderStatus=undefined;return json({error:error.message},502);}
+   telemetryContext=undefined;telemetryCategory='caption_generation_error';
    return json({error:error instanceof Error?error.message:'Could not configure the selected model.'},503);
   }
   },()=>({model:telemetryModel,providerStatus:telemetryProviderStatus,chainContext:telemetryContext,errorCategory:telemetryCategory}));
@@ -323,19 +349,14 @@ async function handle(request:Request) {
  const match=path.match(/^\/api\/media\/([a-f0-9-]{36})$/i);
  if((path==='/api/media' && method==='POST') || (match && ['PUT','DELETE'].includes(method))) {
  if(path==='/api/media' && method==='POST' && request.headers.get('content-type')?.startsWith('multipart/form-data')) {
-  let telemetryModel:string|undefined;
   return await withTelemetry('caption.publish',async()=>{
   const length=Number(request.headers.get('content-length') || 0);
   if(length>MAX_IMAGE_BYTES+8192) return json({error:'Choose an image smaller than 3 MB.'},413);
   let form:FormData;
   try {form=await request.formData();}catch{return json({error:'Caption request must be multipart form data.'},400);}
-  const descriptionValue=form.get('imageDescription');
-  if(descriptionValue!==null && (typeof descriptionValue!=='string' || descriptionValue.length>10000)) return json({error:'The saved image description is invalid.'},400);
-  const imageDescription=typeof descriptionValue==='string' && descriptionValue.trim()?descriptionValue.trim():null;
   let photo;
   try {photo=await resolveImageInput(client,form);} catch(error) {throw new HttpError(error instanceof ImageSelectionError?error.status:500,(error as Error).message);}
   const imageBytes=Buffer.from(photo.bytes);
-  const imageHash=await imageFingerprint(imageBytes);
   let payload;
   try {payload=mediaPayload({
    title:form.get('title'),
@@ -344,7 +365,6 @@ async function handle(request:Request) {
    type:form.get('type'),
    model:form.get('model'),
   },true);}catch(error){return json({error:(error as Error).message},400);}
-  telemetryModel=typeof payload.model==='string'?payload.model:undefined;
   const style=parseHumorStyle(payload.style);
   if(!style || !profile.user_id) return json({error:'Could not verify the admin creator.'},403);
   const activeChainResult=await client.rpc('get_prompt_chain_for_surface',{p_surface:'admin_panel',p_include_disabled:false});
@@ -358,13 +378,6 @@ async function handle(request:Request) {
   try {imagePath=photo.path ?? (await uploadUniqueImage(client,{bucket:CAPTION_IMAGE_BUCKET,userId:profile.user_id,bytes:imageBytes,contentType:photo.mime})).path;}
   catch {
    throw new HttpError(502,'Could not save the caption photo.');
-  }
-  if(imageDescription) {
-   try {
-    if(!await saveCaptionImageDescription(client,imageHash,imagePath,imageDescription)) console.warn('[caption-image-description] Description skipped for a non-content-addressed image.');
-   } catch(error) {
-    console.error('[caption-image-description] Cache write failed:',(error as {code?:string}).code??'unknown');
-   }
   }
   const {data:saved,error}=await client.rpc('admin_create_image_generation_with_keywords',{
    p_user_id:payload.user_id,
@@ -383,7 +396,7 @@ async function handle(request:Request) {
    throw new HttpError(502,'Could not save the caption. Please try again.');
   }
   return json({id:saved},201);
-  },()=>({model:telemetryModel}));
+  });
  }
  let body:Record<string,unknown>={};
  if(method!=='DELETE') { const text=await request.text(); if(Buffer.byteLength(text)>100000) return json({error:'Request body too large.'},413); try {body=JSON.parse(text); if(!body || Array.isArray(body) || typeof body!=='object') throw Error();}catch{return json({error:'Request body must be valid JSON.'},400);} }
@@ -407,6 +420,6 @@ async function handle(request:Request) {
  }
  }
  return json({error:'Not found.'},404);
- }catch(e){return NextResponse.json({error:e instanceof HttpError?e.message:'Request failed.'},{status:e instanceof HttpError?e.status:500,headers:{'Cache-Control':'no-store'}});}
+ }catch(e){noteAdminTelemetryError(e);return NextResponse.json({error:e instanceof HttpError?e.message:'Request failed.'},{status:e instanceof HttpError?e.status:500,headers:{'Cache-Control':'no-store'}});}
 }
 export {handle as GET,handle as POST,handle as PUT,handle as DELETE,handle as PATCH,handle as HEAD,handle as OPTIONS};

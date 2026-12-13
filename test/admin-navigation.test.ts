@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { KEYWORDS_PATH, RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
+import { COMMENTS_PATH, REPORTS_PATH, KEYWORDS_PATH, SOURCES_PATH, RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
 
 test('the responses route resolves correctly on direct load and reload without a fragment', () => {
+  const generationId = '11111111-1111-4111-8111-111111111111';
+  for (const [path, view] of [[COMMENTS_PATH, 'comments'], [REPORTS_PATH, 'reports']]) {
+    assert.equal(adminView(path, ''), view);
+    assert.equal(adminDestination(`/admin#${view}`), path);
+    assert.equal(adminDestination(`${path}?generation_id=${generationId}`), `${path}?generation_id=${generationId}`);
+    assert.equal(adminDestination(`${path}?generation_id=bad`), '/admin');
+    assert.equal(adminDestination(`${path}?generation_id=${generationId}&next=https://attacker.example`), '/admin');
+  }
   assert.equal(adminView('/admin/images', '#overview'), 'images');
   assert.equal(adminView('/admin/images/', ''), 'images');
   assert.equal(adminDestination('/admin#images'), '/admin/images');
@@ -10,6 +18,10 @@ test('the responses route resolves correctly on direct load and reload without a
   assert.equal(adminView(KEYWORDS_PATH, '#overview'), 'keywords');
   assert.equal(adminView(`${KEYWORDS_PATH}/`, ''), 'keywords');
   assert.equal(adminDestination('/admin#keywords'), KEYWORDS_PATH);
+  assert.equal(adminView(SOURCES_PATH, '#overview'), 'sources');
+  assert.equal(adminView(`${SOURCES_PATH}/`, ''), 'sources');
+  assert.equal(adminDestination('/admin#sources'), SOURCES_PATH);
+  assert.equal(adminDestination(SOURCES_PATH), SOURCES_PATH);
   assert.equal(adminDestination(KEYWORDS_PATH), KEYWORDS_PATH);
   assert.equal(adminView('/admin/signup-domains', ''), 'signup-domains');
   assert.equal(adminDestination('/admin#signup-domains'), '/admin/signup-domains');
@@ -45,6 +57,8 @@ test('sign-in preserves valid admin destinations and rejects external or malform
   const keywordLogin = new URL(adminLoginPath(KEYWORDS_PATH), 'https://admin.example');
   assert.equal(keywordLogin.searchParams.get('next'), KEYWORDS_PATH);
   assert.equal(new URL(adminSignInPath(KEYWORDS_PATH), keywordLogin.origin).searchParams.get('next'), KEYWORDS_PATH);
+  assert.equal(new URL(adminLoginPath(SOURCES_PATH), keywordLogin.origin).searchParams.get('next'), SOURCES_PATH);
+  assert.equal(new URL(adminSignInPath(SOURCES_PATH), keywordLogin.origin).searchParams.get('next'), SOURCES_PATH);
   for (const value of [null, undefined, ['bad'], 'https://attacker.example', '//attacker.example', '/admin/../login', '/admin#unknown', '/admin#constructor', '/admin/prompts/responses?next=https://attacker.example', 'javascript:alert(1)']) {
     assert.equal(adminDestination(value), '/admin');
     assert.equal(adminSignInPath(value), '/auth/google');
