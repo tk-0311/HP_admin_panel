@@ -1,7 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ProviderError } from './ai-provider';
 import { HttpError } from './server';
 import { sourceContext } from './source-items';
 import { callPromptChain } from './prompt-chain-client';
+import { sourceConceptImageSelection } from './source-concept-image-selection';
 import { loadSourceSuggestionCatalog, revalidateSourceSuggestionImages } from './source-suggestion-catalog';
 import { parseSourceConceptOptions } from './source-suggestions-server';
 import { loadSourceCaptionKeywords, parseSourceCaptionMetadataOptions, type SourceCaptionMetadata } from './source-caption-metadata';
@@ -36,6 +38,7 @@ const defaults: SourceDraftGenerationDependencies = {
   call: callPromptChain, loadCatalog: loadSourceSuggestionCatalog, revalidateImages: revalidateSourceSuggestionImages,
   loadCapabilities: sourceDraftCapabilities, loadKeywords: loadSourceCaptionKeywords,
 };
+const legacyRequestError = 'Choose a saved source concept chain and provide source facts and 1–100 described templates.';
 
 // The database claim owns source eligibility, the selected kind assignment and
 // the chain revision. Finalization checks the lease and source facts again.
@@ -50,16 +53,23 @@ export async function generateSourceDraftConcepts(client: SupabaseClient, userId
   const available = catalog.candidates.filter(candidate => candidate.image.name.length <= 200 && /\.(jpg|png|webp)$/.test(candidate.image.name));
   if (!available.length) throw new HttpError(409, 'No described, publishable meme images are available. Add images and fill their descriptions in Images before generating drafts.');
   const context = sourceContext(job.source_snapshot);
-  const templates = available.map(candidate => ({ id: candidate.image.id, name: `Meme image ${candidate.image.id}`,
-    description: candidate.description.slice(0, 800).replace(/[\uD800-\uDBFF]$/, ''), required_lines: 1 }));
-  while (JSON.stringify({ source_context: context, templates }).length > 30000 && templates.length > 1) templates.pop();
-  const supplied = new Set(templates.map(template => template.id));
+  const imageSelection = await sourceConceptImageSelection(client, context, available);
+  const supplied = new Set(imageSelection.templates.map(template => template.id));
   const candidates = new Map(available.filter(candidate => supplied.has(candidate.image.id)).map(candidate => [candidate.image.id, candidate]));
-  const result = await deps.call(client, '/api/v1/source-concepts', {
-    chain_id: job.chain_id, revision: job.chain_revision, source_context: context, templates,
+  const request = {
+    chain_id: job.chain_id, revision: job.chain_revision, source_context: context,
     ...(captionCount === 3 ? { caption_options_per_image: 3 } : {}),
     ...(capabilities.captionMetadata ? { caption_metadata: true } : {}),
-  });
+  };
+  let result: Awaited<ReturnType<typeof callPromptChain>>;
+  try {
+    result = await deps.call(client, '/api/v1/source-concepts', { ...request, ...imageSelection });
+  } catch (error) {
+    // Older Studio runtimes reject these extra fields during request validation, before running a model.
+    if (!(error instanceof ProviderError) || error.status !== 400 || error.message !== legacyRequestError) throw error;
+    const templates = imageSelection.templates.map(({ id, name, description, required_lines }) => ({ id, name, description, required_lines }));
+    result = await deps.call(client, '/api/v1/source-concepts', { ...request, templates });
+  }
   if (result.version !== 1 || result.chain_id !== job.chain_id || result.chain_revision !== job.chain_revision
     || typeof result.model !== 'string' || !result.model.trim() || result.model.length > 100) {
     throw new HttpError(502, 'Prompt Studio returned an invalid draft chain result.');

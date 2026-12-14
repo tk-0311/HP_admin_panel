@@ -24,10 +24,23 @@ test('global source prompt choices select the matching saved chains and enable a
   const markup = renderToStaticMarkup(createElement(SourceDraftSettings, { settings: unconfigured, chains, setupRequired: false, disabled: false, onSave: async () => {} }));
   assert.match(markup, /Events prompt chain/); assert.match(markup, /Articles prompt chain/);
   assert.match(markup, /Automatically prepare drafts for all eligible sources/);
-  assert.match(markup, /Save prompt choices/); assert.match(markup, /Existing drafts are skipped/);
-  assert.match(markup, /Uses your current Admin login while an Admin tab is open/);
-  assert.match(markup, /Keep Admin open for automatic drafts/);
+  assert.match(markup, /Save prompt choices/);
+  assert.match(markup, /Save your prompt choices to use these settings/);
+  assert.doesNotMatch(markup, /Select and save the prompt chain|Existing drafts are skipped|Uses your current Admin login|Keep Admin open for automatic drafts/);
   assert.doesNotMatch(markup, /Caption draft chain|Choose template|daily limit|preview concepts/);
+});
+
+test('the source settings offer a view for each available selected chain', () => {
+  const render = (settings: Settings) => renderToStaticMarkup(createElement(SourceDraftSettings, {
+    settings, chains, setupRequired: false, disabled: false, onSave: async () => {},
+  }));
+  const markup = render(configured);
+  assert.doesNotMatch(markup, /Automatic drafts are enabled for all eligible sources/);
+  assert.match(markup, /aria-label="View chain for Events"[^>]*>\s*View chain\s*<\/button>\s*<dialog[^>]*>[\s\S]*?<h2[^>]*>Events — Meme Concepts<\/h2>/);
+  assert.match(markup, /aria-label="View chain for Articles"[^>]*>\s*View chain\s*<\/button>\s*<dialog[^>]*>[\s\S]*?<h2[^>]*>News — Meme Concepts<\/h2>/);
+  const missing = render({ ...configured, article_chain_id: 'deleted' });
+  assert.match(missing, /Saved chain is unavailable/);
+  assert.doesNotMatch(missing, /View chain for Articles/);
 });
 
 test('missing setup disables settings saving while saved pause state remains honest', () => {
@@ -129,7 +142,7 @@ test('multiple captions share one displayed image while preserving every origina
     assert.match(cards[0], new RegExp(`id="concept-caption-${draft.id}-${index}"`));
   }
   assert.doesNotMatch(markup, /<span>Caption \d+<\/span>/);
-  assert.match(markup, /Each checked caption becomes a meme with this image/);
+  assert.doesNotMatch(markup, /Check the captions you want to publish|Each checked caption becomes a meme with this image/);
   assert.match(markup, /2 captions selected/); assert.match(markup, /Publish 2 selected memes/);
 });
 

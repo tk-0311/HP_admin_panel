@@ -7,14 +7,16 @@ export const KEYWORDS_PATH = '/admin/keywords';
 export const SOURCES_PATH = '/admin/sources';
 export const COMMENTS_PATH = '/admin/comments';
 export const REPORTS_PATH = '/admin/reports';
+export const COMMUNITY_INSIGHTS_PATH = '/admin/community-insights';
 export const ADMIN_VIEW_LABELS = {
   overview: 'Overview', media: 'Generations', comments: 'Comments', reports: 'Reports', images: 'Images', keywords: 'Keywords', sources: 'News & Events',
   'prompt-responses': 'Chain responses', models: 'Models', people: 'People',
-  signals: 'Community signals', operations: 'Operations', 'signup-domains': 'Signup domains', 'whitelisted-emails': 'Whitelisted emails',
+  signals: 'Community Insights', operations: 'Operations', 'signup-domains': 'Signup domains', 'whitelisted-emails': 'Whitelisted emails',
 } as const;
 export type AdminView = keyof typeof ADMIN_VIEW_LABELS;
 
 export function adminView(pathname: string, hash: string): AdminView {
+  if (pathname === COMMUNITY_INSIGHTS_PATH || pathname === `${COMMUNITY_INSIGHTS_PATH}/`) return 'signals';
   if (pathname === COMMENTS_PATH || pathname === `${COMMENTS_PATH}/`) return 'comments';
   if (pathname === REPORTS_PATH || pathname === `${REPORTS_PATH}/`) return 'reports';
   if (pathname === SOURCES_PATH || pathname === `${SOURCES_PATH}/`) return 'sources';
@@ -29,6 +31,7 @@ export function adminView(pathname: string, hash: string): AdminView {
 
 // An explicit allowlist keeps sign-in return URLs inside the admin application.
 export function adminDestination(value: unknown): string {
+  if (value === COMMUNITY_INSIGHTS_PATH || value === `${COMMUNITY_INSIGHTS_PATH}/` || value === '/admin#signals') return COMMUNITY_INSIGHTS_PATH;
   if (typeof value === 'string') {
     const match = value.match(/^\/admin\/(comments|reports)(?:\/?|\?generation_id=([0-9a-f-]{36}))$/i);
     if (match) {

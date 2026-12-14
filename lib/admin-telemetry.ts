@@ -29,7 +29,7 @@ export function adminOperationName(path: string, method: string): string {
   if (job) return `source.draft.${job[1].toLowerCase()}`;
   const source = path.match(/^\/api\/source-memes\/[a-f0-9-]{36}\/(generate|suggestions|skip|restore|delete|publish|classify|captions|expand-captions)$/i);
   if (source) return `source.${source[1].toLowerCase()}`;
-  const known = ['comments', 'reports', 'source-memes', 'saved-images', 'images', 'keywords', 'keyword-memes', 'signup-domains', 'whitelisted-emails', 'signup-domain-policy', 'prompt-responses', 'caption-images', 'models', 'session', 'prompt-chains', 'dashboard', 'logout', 'media'];
+  const known = ['community-insights', 'comments', 'reports', 'source-memes', 'saved-images', 'images', 'keywords', 'keyword-memes', 'signup-domains', 'whitelisted-emails', 'signup-domain-policy', 'prompt-responses', 'caption-images', 'models', 'session', 'prompt-chains', 'dashboard', 'logout', 'media'];
   const resource = path.split('/')[2];
   return known.includes(resource) ? `admin.${resource}.${action}` : 'admin.unknown';
 }

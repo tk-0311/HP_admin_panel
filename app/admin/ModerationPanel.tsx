@@ -2,24 +2,58 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { COMMENTS_PATH, REPORTS_PATH } from '../../lib/admin-navigation';
-import { moderationDate, type ContentReport, type ModerationComment, type ModerationPage, type ReportTarget, type ReviewFilter } from '../../lib/moderation';
+import { moderationDate, type ContentReport, type ModerationComment, type ModerationPage, type ReportTarget, type ReviewAction, type ReviewFilter, type ReviewOutcome } from '../../lib/moderation';
 
 type Item = ModerationComment | ContentReport;
 type Props = { csrf: string; mode: 'comments' | 'reports'; generationId?: string | null };
 const isReport = (item: Item): item is ContentReport => 'target_type' in item;
 const hasReports = (item: Item) => isReport(item) || item.report_count > 0;
 const needsReview = (item: Item) => isReport(item) ? item.status === 'needs_review' : item.open_report_count > 0;
+const canDelete = (item: Item) => needsReview(item) && (!isReport(item) || item.target_available);
+const targetName = (item: Item) => isReport(item) ? item.target_type : 'comment';
 const initialPage: ModerationPage<Item> = { items: [], total: 0, offset: 0, limit: 25, has_more: false };
 const reasonLabel = (reason: string) => reason.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const decisionLabel: Record<ReviewOutcome, string> = { kept: 'Kept', deleted: 'Deleted', unavailable: 'Already unavailable' };
 
 export function ModerationReviewButton({ item, busy, onOpen }: { item: Item; busy: boolean; onOpen: (source: HTMLElement) => void }) {
   if (!hasReports(item)) return null;
-  return <button type="button" className={`moderation-status moderation-review-button${needsReview(item) ? '' : ' checked'}`} disabled={busy} onClick={event => onOpen(event.currentTarget)}>{needsReview(item) ? 'Needs review' : 'Reviewed'}</button>;
+  const pending = needsReview(item);
+  const reviewedLabel = isReport(item) && item.review_action ? decisionLabel[item.review_action] : 'Reviewed';
+  return <button type="button" className={`moderation-status moderation-review-button${pending ? '' : ' checked'}`} disabled={busy} onClick={event => onOpen(event.currentTarget)}>{pending ? 'Needs review' : reviewedLabel}</button>;
 }
 
 export function ModerationReviewHistory({ item }: { item: Item }) {
   if (!hasReports(item)) return null;
-  return <>{!isReport(item) && <p>{item.report_count} report{item.report_count === 1 ? '' : 's'} · {item.open_report_count} open</p>}{item.reviewed_at && <p className="moderation-help">Last reviewed {moderationDate(item.reviewed_at, true)}{isReport(item) && item.reviewer_name ? ` by ${item.reviewer_name}` : ''}.{isReport(item) && item.review_note ? ` Note: ${item.review_note}` : ''}</p>}</>;
+  return <>
+    {isReport(item) ? item.status === 'reviewed' && <p><strong>Decision:</strong> {item.review_action ? decisionLabel[item.review_action] : 'Not recorded'}</p>
+      : <p>{item.report_count} report{item.report_count === 1 ? '' : 's'} · {item.open_report_count} open</p>}
+    {item.reviewed_at && <p className="moderation-help">Last reviewed {moderationDate(item.reviewed_at, true)}{isReport(item) && item.reviewer_name ? ` by ${item.reviewer_name}` : ''}.</p>}
+    {isReport(item) && item.review_note && <p className="moderation-full-content"><strong>Review note:</strong> {item.review_note}</p>}
+  </>;
+}
+
+export function ModerationReviewActions({ item, busy, onClose, onReview }: {
+  item: Item; busy: boolean; onClose: () => void; onReview: (action: ReviewAction) => void;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const pending = hasReports(item) && needsReview(item);
+  const available = canDelete(item);
+  const target = targetName(item);
+
+  if (confirmDelete && available) return <div className="moderation-decision" role="group" aria-label="Confirm deletion">
+    <h3>Delete this {target}?</h3>
+    <p className="moderation-help">{target === 'meme' ? 'This permanently deletes the meme, including its comments and votes.' : 'This permanently deletes the comment.'} The report stays in history.</p>
+    <div className="form-actions">
+      <button type="button" className="button button-quiet" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+      <button type="button" className="button button-danger" disabled={busy} onClick={() => onReview('delete')}>{busy ? 'Deleting…' : `Delete ${target}`}</button>
+    </div>
+  </div>;
+
+  return <div className="form-actions moderation-decision-actions">
+    <button type="button" className="button button-quiet" disabled={busy} onClick={onClose}>Close</button>
+    {pending && <button type="button" className="button button-dark" disabled={busy} onClick={() => onReview('keep')}>{busy ? 'Saving…' : available ? 'Keep content' : 'Resolve report'}</button>}
+    {available && <button type="button" className="button button-danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete content</button>}
+  </div>;
 }
 
 export default function ModerationPanel({ csrf, mode, generationId = null }: Props) {
@@ -48,14 +82,20 @@ export default function ModerationPanel({ csrf, mode, generationId = null }: Pro
   }, [selected]);
   function open(item: Item, source: HTMLElement) { opener.current = source; setSelected(item); }
   function close() { if (actionLock.current) return; dialog.current?.close(); setSelected(null); opener.current?.focus(); }
-  async function review(item: Item) {
-    if (actionLock.current || !hasReports(item) || !needsReview(item)) return;
+  async function review(item: Item, action: ReviewAction) {
+    if (actionLock.current || !hasReports(item) || !needsReview(item) || (action === 'delete' && !canDelete(item))) return;
     actionLock.current = true; setBusy(true); setError(''); setDetailError(''); setMessage('');
     try {
-      const response = await fetch(`${base}/${encodeURIComponent(item.id)}/review`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(reports ? { note } : {}) });
+      const body = isReport(item) ? { action, note } : action === 'delete' ? { action, expected_reviewed_at: item.reviewed_at } : { action };
+      const response = await fetch(`${base}/${encodeURIComponent(item.id)}/review`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not save the review.');
-      setMessage(data.resolved_reports ? `Reviewed. ${data.resolved_reports} open report${data.resolved_reports === 1 ? '' : 's'} resolved.` : reports ? 'Report reviewed.' : 'Comment reviewed.');
+      if (action === 'delete' && data.content_deleted !== true) throw new Error('Deletion could not be confirmed. Refresh the list and check the report.');
+      const decision = data.review_action === 'deleted' && action === 'delete' ? `${targetName(item) === 'meme' ? 'Meme' : 'Comment'} deleted.`
+        : !data.resolved_reports ? 'This item was already reviewed.'
+        : data.review_action === 'kept' ? 'Content kept.'
+        : data.review_action === 'unavailable' ? 'Content was already unavailable.' : 'Report resolved.';
+      setMessage(data.resolved_reports ? `${decision} ${data.resolved_reports} open report${data.resolved_reports === 1 ? '' : 's'} resolved.` : decision);
       setSelected(null); dialog.current?.close(); refresh();
       opener.current?.focus();
     } catch (cause) { const text = cause instanceof Error ? cause.message : 'Could not save the review.'; if (selected) setDetailError(text); else setError(text); }
@@ -86,19 +126,19 @@ export default function ModerationPanel({ csrf, mode, generationId = null }: Pro
       </tbody></table></div>
       <div className="moderation-pagination"><span>{loading ? 'Refreshing…' : page.total ? `${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total} ${noun}` : `0 ${noun}`}</span><div><button className="button button-quiet" disabled={loading || busy || !offset} onClick={() => setOffset(Math.max(0, offset - page.limit))}>Previous</button><button className="button button-quiet" disabled={loading || busy || !page.has_more} onClick={() => setOffset(offset + page.limit)}>Next</button></div></div>
     </section>}
-    <p className="moderation-help">{reports ? 'Reviewing a report resolves open reports for the same content. Content stays published.' : 'Needs review includes comments with open reports.'} Dates use New York time.</p>
-    <dialog ref={dialog} className="moderation-dialog" aria-labelledby="moderation-detail-title" onCancel={event => { if (busy) event.preventDefault(); else setSelected(null); }} onClose={() => { setSelected(null); opener.current?.focus(); }}>
+    <p className="moderation-help">{reports ? 'A decision resolves open reports for the same item.' : 'Needs review includes comments with open reports.'} Dates use New York time.</p>
+    <dialog ref={dialog} className="moderation-dialog" aria-labelledby="moderation-detail-title" onCancel={event => { if (actionLock.current) event.preventDefault(); else setSelected(null); }} onClose={() => { setSelected(null); opener.current?.focus(); }}>
       {selected && <><div className="moderation-detail-header"><h2 id="moderation-detail-title">{isReport(selected) ? 'Report details' : 'Comment details'}</h2><button type="button" className="icon-button" aria-label="Close details" disabled={busy} onClick={close}>×</button></div><div className="moderation-detail-body">
         {selected.image_url && <img className="moderation-meme-image" src={selected.image_url} alt="Meme associated with this review" />}
         <p className="moderation-meme-caption">{selected.meme_caption}</p>
         <dl className="moderation-detail-meta"><dt>{isReport(selected) ? 'Report ID' : 'Comment ID'}</dt><dd><code>{selected.id}</code></dd><dt>Meme ID</dt><dd><code>{selected.generation_id || 'No longer available'}</code></dd><dt>{isReport(selected) ? 'Reporter' : 'Author'}</dt><dd>{isReport(selected) ? selected.reporter_name : selected.author_name}</dd><dt>Submitted</dt><dd>{moderationDate(selected.created_at, true)}</dd></dl>
-        <h3>{isReport(selected) ? 'Reported content' : 'Comment'}</h3><p className="moderation-full-content">{isReport(selected) ? selected.target_content || 'No content snapshot is available.' : selected.content}</p>
-        {isReport(selected) && <><p><strong>Reason:</strong> {reasonLabel(selected.reason)}</p>{selected.details && <><h3>Report details</h3><p className="moderation-full-content">{selected.details}</p></>}{!selected.target_available && <p className="moderation-help">The reported content is no longer available. This report remains available for review.</p>}</>}
+        <h3>{isReport(selected) ? 'Content at time of report' : 'Comment'}</h3><p className="moderation-full-content">{isReport(selected) ? selected.target_content || 'No content snapshot is available.' : selected.content}</p>
+        {isReport(selected) && <><p><strong>Reason:</strong> {reasonLabel(selected.reason)}</p>{selected.details && <><h3>Report details</h3><p className="moderation-full-content">{selected.details}</p></>}{!selected.target_available && selected.status === 'needs_review' && <p className="moderation-help">The reported content is no longer available. You can still resolve this report.</p>}</>}
         <ModerationReviewHistory item={selected} />
         {selected.generation_id && isReport(selected) && selected.target_type === 'comment' && <a className="text-link" href={`${COMMENTS_PATH}?generation_id=${encodeURIComponent(selected.generation_id)}`}>View this meme’s comments →</a>}
         {isReport(selected) && needsReview(selected) && <label className="moderation-note">Review note <span>(optional)</span><textarea value={note} disabled={busy} maxLength={1000} rows={3} onChange={event => setNote(event.target.value)} /></label>}
         {detailError && <p className="moderation-error" role="alert">{detailError}</p>}
-        <div className="form-actions"><button type="button" className="button button-quiet" disabled={busy} onClick={close}>Close</button>{hasReports(selected) && needsReview(selected) && <button type="button" className="button button-dark" disabled={busy} onClick={() => review(selected)}>{busy ? 'Saving…' : 'Mark reviewed'}</button>}</div>
+        <ModerationReviewActions key={selected.id} item={selected} busy={busy} onClose={close} onReview={action => void review(selected, action)} />
       </div></>}
     </dialog>
   </div>;

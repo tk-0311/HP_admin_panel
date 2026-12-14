@@ -16,6 +16,7 @@ import { sourceDraftCapabilities } from './source-draft-generation';
 import { classifySourceDraftCaptions, loadSourceCaptionKeywords, sourceCaptionMetadataContext, sourceCaptionTexts } from './source-caption-metadata';
 import { runSourceCaptionChoiceUpgrade } from './source-caption-choices';
 import { sourceQueueCapabilities } from './source-queue-capabilities';
+import { loadSourceChainDetail } from './source-chain-detail';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie' };
@@ -146,6 +147,8 @@ export async function sourceMemesResponse(request: Request, client: SupabaseClie
   const deps = { ...defaults, ...dependencies };
   try {
     const url = new URL(request.url), path = url.pathname, method = request.method;
+    const chain = path.match(/^\/api\/source-memes\/chains\/([^/]+)$/);
+    if (chain && method === 'GET') return json(await loadSourceChainDetail(client, sourceId(chain[1])));
     if (path === '/api/source-memes' && method === 'GET') {
       const query = sourceMemeQuery(url.searchParams);
       const queueCapabilities = await sourceQueueCapabilities(client);

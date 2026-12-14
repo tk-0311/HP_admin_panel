@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import SourceChainViewer from './SourceChainViewer';
 import type { SourceChain, SourceDraftSettings as Settings } from './SourceMemePresentation';
 
 export type SourceDraftSettingsInput = {
@@ -31,6 +32,10 @@ export default function SourceDraftSettings({ settings, chains, setupRequired, d
   const dirty = !settings || choices.article_chain_id !== settings.article_chain_id || choices.event_chain_id !== settings.event_chain_id || choices.auto_enabled !== settings.auto_enabled;
   const blocked = disabled || saving || setupRequired || !settings;
   const configured = !!settings?.article_chain_id && !!settings.event_chain_id;
+  let status = '';
+  if (dirty) status = 'Save your prompt choices to use these settings.';
+  else if (!configured) status = 'Choose both prompt chains to prepare drafts.';
+  else if (!settings?.auto_enabled) status = 'Automatic drafts are paused. You can still generate a draft now.';
   async function save() {
     if (blocked || (choices.auto_enabled && !complete) || !dirty || !settings) return;
     setSaving(true); setError('');
@@ -38,24 +43,30 @@ export default function SourceDraftSettings({ settings, chains, setupRequired, d
     catch (cause) { setError((cause as Error).message); }
     finally { setSaving(false); }
   }
-  function select(label: string, field: 'event_chain_id' | 'article_chain_id') {
+  function select(sourceType: 'Events' | 'Articles', field: 'event_chain_id' | 'article_chain_id') {
     const selected = choices[field];
+    const chain = chains.find(entry => entry.id === selected);
     const controlId = `source-${field}`, identityId = `${controlId}-identity`;
-    return <div className="source-chain-field"><label htmlFor={controlId}>{label}</label><select id={controlId} aria-describedby={selected ? identityId : undefined} value={selected} disabled={blocked || !chains.length} onChange={event => { setChoices(current => ({ ...current, [field]: event.target.value })); setError(''); }}>
-      <option value="">Choose a prompt chain</option>
-      {selected && !chains.some(chain => chain.id === selected) && <option value={selected} disabled>Saved chain is unavailable</option>}
-      {chains.map(chain => <option key={chain.id} value={chain.id}>{chain.name} · {chain.id} · revision {chain.revision}</option>)}
-    </select>{selected && <p className="source-chain-id" id={identityId}><span>Chain ID</span><code>{selected}</code></p>}</div>;
+    return <div className="source-chain-field">
+      <label htmlFor={controlId}>{sourceType} prompt chain</label>
+      <div className="source-chain-controls">
+        <select id={controlId} aria-describedby={selected ? identityId : undefined} value={selected} disabled={blocked || !chains.length} onChange={event => { setChoices(current => ({ ...current, [field]: event.target.value })); setError(''); }}>
+          <option value="">Choose a prompt chain</option>
+          {selected && !chain && <option value={selected} disabled>Saved chain is unavailable</option>}
+          {chains.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.id} · revision {entry.revision}</option>)}
+        </select>
+        {chain && <SourceChainViewer key={chain.id} chain={chain} sourceType={sourceType} />}
+      </div>
+      {selected && <p className="source-chain-id" id={identityId}><span>Chain ID</span><code>{selected}</code></p>}
+    </div>;
   }
   return <section className="panel source-draft-settings" aria-labelledby="source-draft-settings-heading" aria-busy={saving}>
-    <div className="source-settings-heading"><div><span className="eyebrow">PROMPTS FOR YOUR SOURCES</span><h2 id="source-draft-settings-heading">Choose prompt chains</h2><p>Select and save the prompt chain used for each source type here in Admin. Your saved choices control automatic draft generation.</p></div></div>
-    <div className="source-settings-fields">{select('Events prompt chain', 'event_chain_id')}{select('Articles prompt chain', 'article_chain_id')}</div>
+    <div className="source-settings-heading"><div><span className="eyebrow">PROMPTS FOR YOUR SOURCES</span><h2 id="source-draft-settings-heading">Choose prompt chains</h2></div></div>
+    <div className="source-settings-fields">{select('Events', 'event_chain_id')}{select('Articles', 'article_chain_id')}</div>
     <label className="source-settings-toggle"><input type="checkbox" checked={choices.auto_enabled} disabled={blocked} onChange={event => { setChoices(current => ({ ...current, auto_enabled: event.target.checked })); setError(''); }} /><span>Automatically prepare drafts for all eligible sources</span></label>
-    <p className="source-help">New eligible articles and events are processed in the background, with a two-minute pause between automatic generations. Existing drafts are skipped. Review and publish each meme yourself.</p>
-    <p className="source-help">Uses your current Admin login while an Admin tab is open. Keep Admin open for automatic drafts.</p>
     {setupRequired || !settings ? <p className="source-notice">Automatic draft generation still needs to be enabled for this Admin panel. Existing drafts remain available for review.</p>
       : !chains.length ? <p className="source-notice">No compatible prompt chains are available. Save a text-only chain in Prompt Studio, then refresh.</p>
-      : <p className="source-settings-status" role="status">{dirty ? 'Save your prompt choices to use these settings.' : !configured ? 'Choose both prompt chains to prepare drafts.' : settings.auto_enabled ? 'Automatic drafts are enabled for all eligible sources.' : 'Automatic drafts are paused. You can still generate a draft now.'}</p>}
+      : status && <p className="source-settings-status" role="status">{status}</p>}
     <button type="button" className="button button-dark" disabled={blocked || (choices.auto_enabled && !complete) || !dirty} onClick={() => void save()}>{saving ? 'Saving prompt choices…' : 'Save prompt choices'}</button>
     {error && <p className="source-action-error" role="alert">{error}</p>}
   </section>;

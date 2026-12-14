@@ -4,6 +4,14 @@ Applied and verified read-only on **2026-12-12** in production Supabase project 
 
 Admin saves two shared chain selections: Articles and Events. Both must be compatible saved text-only chains; their prompts and registered per-step model settings remain editable in Prompt Studio. One selected chain produces one to three actual image/caption pairs. Those exact pairs become a durable Admin draft; no second caption chain, manual template selection, nine-caption padding, image generation, or automatic publication is involved.
 
+## Compatibility-first image selection
+
+New generation and regeneration requests send `image_selection: "compatibility_first"`. Studio asks the matching step to connect a visible detail in each saved description to a specific supported detail or tension in the story. It validates the shortlist before final review. Final review can remove weak matches and uses the shortlist as its allowed image set. A no-match response uses the existing lease-checked failure path and stores no new options. Automatic failures stay subject to the existing 24-hour retry wait and three-attempt limit. Exact-caption classification and caption-choice expansion keep their existing inputs and output rules.
+
+The prepared Admin-only `admin_source_image_recent_usage(uuid[])` reader counts each ready or published source draft once per image over the previous seven days. Admin includes each count as `recent_use_count` so Studio can break ties among similarly strong matches. The reader adds an aggregate lookup to the existing candidate catalog and returns a count for each requested UUID, including zero. The catalog still requires current descriptions and stays within its existing candidate and request-size bounds.
+
+Deploy Prompt Studio before Admin to enable compatibility-first selection. If an older Studio parser rejects the new fields with its known request-validation error, Admin resends the same source, chain revision and candidate set once using the older request format. That request uses the selection behavior supported by the older Studio. A no-match response and other failures use the normal failure path. The scoped [News and Events prompt updates](../../prompt_chain/chains/proposed/news-events.compatibility-first.proposed.json) cover the matching and final-review steps only.
+
 ## Multiple funny choices — prepared, not applied
 
 The prepared Admin review uses independent checkboxes for one to three funny options and one explicit publication request with sorted `choice_indices`. The proposed batch publishes every selected option atomically, records per-option receipts and closes that source draft; unselected options remain unpublished. History displays the recorded choices. Exact-set/style retries return the same results, and existing single publications use virtual receipts without backfilling old records.

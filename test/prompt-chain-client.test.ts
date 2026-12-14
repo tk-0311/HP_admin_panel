@@ -7,6 +7,7 @@ import { verifyServiceRequest } from '../lib/service-signature';
 import { generateWithChain } from '../lib/generate-captions';
 import { parseCaptionPromptChain, type CaptionPromptChain } from '../lib/chain-contract';
 import { ChainFailure } from '../lib/chain-diagnostics';
+import { ProviderError } from '../lib/ai-provider';
 
 const secret = 'ab'.repeat(32);
 const client = { auth: { getSession: async () => ({ data: { session: { access_token: 'test-user-token' } }, error: null }) } } as unknown as SupabaseClient;
@@ -59,8 +60,8 @@ test('service configuration rejects public HTTP, embedded credentials, queries a
 });
 test('concept transport signs the selected saved chain revision and preserves supplied template IDs', async () => {
   process.env.AI_MODEL_ENCRYPTION_KEY = secret;
-  const templates = [{ id: crypto.randomUUID(), name: 'Meme image', description: 'A person weighing two choices.', required_lines: 1 }];
-  const payload = { chain_id: chain.id, revision: chain.revision, source_context: '{"kind":"article","body":"The library is adding desks."}', templates };
+  const templates = [{ id: crypto.randomUUID(), name: 'Meme image', description: 'A person weighing two choices.', required_lines: 1, recent_use_count: 4 }];
+  const payload = { chain_id: chain.id, revision: chain.revision, source_context: '{"kind":"article","body":"The library is adding desks."}', image_selection: 'compatibility_first', templates };
   let calls = 0;
   const transport = (async (url, init) => {
     calls++; assert.equal(new URL(String(url)).pathname, '/api/v1/source-concepts');
@@ -72,6 +73,9 @@ test('concept transport signs the selected saved chain revision and preserves su
   }) as typeof fetch;
   await callPromptChain(client, '/api/v1/source-concepts', payload, transport);
   assert.equal(calls, 1);
+  const noFit = (async () => Response.json({ error: 'No suitable saved image matched this source.' }, { status: 422 })) as typeof fetch;
+  await assert.rejects(callPromptChain(client, '/api/v1/source-concepts', payload, noFit),
+    error => error instanceof ProviderError && error.status === 422 && error.message === 'No suitable saved image matched this source.');
 });
 test('application source contains no direct provider transports', () => {
   for (const file of ['ai-provider.ts', 'generate-captions.ts', 'prompt-chain-client.ts']) assert.doesNotMatch(readFileSync(new URL(`../lib/${file}`, import.meta.url), 'utf8'), /generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com|api\.x\.ai/);

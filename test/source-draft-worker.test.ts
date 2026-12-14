@@ -130,6 +130,14 @@ test('generation or save failures mark only their own lease and never report a s
   }
   const f = fixture({ generatedError: new HttpError(409, 'An image changed.'), rpcError: { name: 'admin_fail_source_concept_draft', code: '40001' } });
   assert.equal((await f.run()).status, 409);
+
+  const noFitMessage = 'No suitable saved image matched this source.';
+  const noFit = fixture({ generatedError: new ProviderError(noFitMessage, 422) });
+  const response = await noFit.run();
+  assert.equal(response.status, 422);
+  assert.deepEqual(await response.json(), { error: noFitMessage });
+  assert.ok(!noFit.calls.some(call => call.name === 'admin_finish_source_concept_draft'));
+  assert.deepEqual(noFit.calls.at(-1), { name: 'admin_fail_source_concept_draft', args: { p_job_id: jobId, p_token: token, p_error: noFitMessage } });
 }));
 
 test('downstream authentication failures after a claim cannot cause automatic runner replay', async () => configured(async () => {

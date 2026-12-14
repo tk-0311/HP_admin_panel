@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import {
-  COMMENTS_PATH, REPORTS_PATH, IMAGES_PATH, KEYWORDS_PATH, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH,
+  COMMENTS_PATH, REPORTS_PATH, COMMUNITY_INSIGHTS_PATH, IMAGES_PATH, KEYWORDS_PATH, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH,
   SOURCES_PATH, WHITELISTED_EMAILS_PATH, type AdminView,
 } from '../../lib/admin-navigation';
 
@@ -36,7 +36,7 @@ const groups: { label: string; items: NavigationItem[] }[] = [
     { label: 'Whitelisted emails', href: WHITELISTED_EMAILS_PATH, icon: 'whitelist', view: 'whitelisted-emails' },
   ] },
   { label: 'Insights', items: [
-    { label: 'Community signals', href: '/admin#signals', icon: 'signals', view: 'signals' },
+    { label: 'Community Insights', href: COMMUNITY_INSIGHTS_PATH, icon: 'signals', view: 'signals' },
     { label: 'Operations', href: '/admin#operations', icon: 'operations', view: 'operations' },
   ] },
 ];

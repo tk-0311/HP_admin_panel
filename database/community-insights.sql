@@ -1,0 +1,6 @@
+-- Historical proposal: applied and verified 2026-12-13.
+-- Production project: apbmaxmpvkaltywewlsh.
+-- Canonical migration: ../../HumorProject_personal/supabase/migrations/20261213133353_community_insights_reader.sql
+-- Reviewed/applied SQL SHA256 before provenance-header update:
+-- b698d60c0339704cbbcb5022e884bc3a727dc2cbf5a85638ffb11dbe1108bf2b
+-- This historical pointer contains no executable SQL. Do not reapply the migration.

@@ -29,6 +29,18 @@ function SourceImage({ url }: { url: string }) {
 
 function rowKey(item: SourceItem) { return `${item.id}:${item.latest_job?.id ?? ''}`; }
 const emptyConceptChains: SourceChain[] = [];
+type PanelView = Exclude<SourceView, 'queue'>;
+const sourceTabs = [
+  { view: 'drafts', label: 'Drafts to review' },
+  { view: 'sources', label: 'All sources' },
+  { view: 'history', label: 'History' },
+] as const;
+const emptyStates: Record<PanelView, { title: string; description: string }> = {
+  drafts: { title: 'No drafts waiting for review', description: 'Saved drafts will appear here as sources are processed. Choose the Events and Articles prompt chains above to enable automatic preparation.' },
+  sources: { title: 'No sources gathered yet', description: 'Gathered news and events appear here, including sources outside the automatic window.' },
+  history: { title: 'Your meme history starts here', description: 'Published memes and previous generation jobs appear here.' },
+  deleted: { title: 'No deleted sources', description: 'Deleted sources will appear here so you can restore them.' },
+};
 
 export function SourceEditor({ item, chains, settings, setupRequired, supportsMultiple = true, captionOptionsPerImage = 1, metadataEnabled = false, captionChoiceUpgrades = false, sourceDeletionEnabled = false, deleted = false, initialConceptChoices, csrf, history, refreshing, onChanged, onFailure, onBusy, onDirty, onConceptChoicesChange }: {
   item: SourceItem; chains: SourceChain[]; settings: Settings | null; setupRequired: boolean; csrf: string; history: boolean; refreshing: boolean;
@@ -126,7 +138,7 @@ export function SourceEditor({ item, chains, settings, setupRequired, supportsMu
       const request = sourceLifecycleRequest(item, action);
       void mutate(request.url, request.method, request.body,
         action === 'restore' ? 'Restoring source…' : 'Deleting source…',
-        action === 'restore' ? 'Source restored. Eligible sources can be prepared automatically.' : 'Source deleted. You can restore it from Deleted sources.',
+        action === 'restore' ? 'Source restored. Eligible sources can be prepared automatically.' : 'Source deleted. Choose Deleted under All sources to restore it.',
         action === 'restore' ? () => window.dispatchEvent(new Event(SOURCE_DRAFT_SETTINGS_CHANGED)) : undefined);
     } catch (cause) { setError((cause as Error).message); }
   }
@@ -144,7 +156,7 @@ export function SourceEditor({ item, chains, settings, setupRequired, supportsMu
     <div className="source-detail-heading"><span className="eyebrow" id="source-detail-title">SOURCE / MEME WORKSPACE</span><span className={`source-status source-status-${sourceStatus(item)}`}>{statusLabel(sourceStatus(item))}</span></div>
     <SourcePreview item={item} />
     {job && <p className="source-job-meta"><span>{chains.find(chain => chain.id === job.chain_id)?.name ?? 'Saved prompt chain'} · revision {job.chain_revision}</span><span className="source-chain-id"><span>Chain ID</span><code>{job.chain_id}</code></span></p>}
-    {history ? <p className="source-notice">This is a history entry. Open Needs a draft or Drafts to review to manage the current version.</p> : !permissions.manage && <p className="source-notice">This older draft can only be managed by the admin who generated it.</p>}
+    {history ? <p className="source-notice">This is a history entry. Open All sources or Drafts to review to manage the current version.</p> : !permissions.manage && <p className="source-notice">This older draft can only be managed by the admin who generated it.</p>}
     {!item.eligible && <p className="source-notice">This source is outside the current generation window or is unavailable. Its draft cannot be published.</p>}
     {job?.error && <div className="source-job-error" role="alert"><strong>The last generation failed.</strong><p>{job.error}</p></div>}
     {job?.status === 'stale' && <p className="source-notice">This draft uses an earlier version of the source. Generate another draft to use the current story.</p>}
@@ -153,12 +165,11 @@ export function SourceEditor({ item, chains, settings, setupRequired, supportsMu
     {(canGenerate || canRegenerate) && <div className="source-generation-config">
       <h3>{getCaptionOptions ? 'Get more caption choices' : draft ? 'Generate another draft' : 'Prepare a draft'}</h3>
       {setupRequired ? <p className="source-notice">Draft generation still needs to be enabled for this Admin panel.</p>
-        : assignedChain ? <p className="source-help">Uses {assignedChain.name}.<span className="source-chain-id"><span>Chain ID</span><code>{assignedChain.id}</code></span>The prompt chain chooses the images and captions.</p>
+        : assignedChain ? <p className="source-help">Uses {assignedChain.name}.<span className="source-chain-id"><span>Chain ID</span><code>{assignedChain.id}</code></span></p>
         : <p className="source-notice">Choose and save the {item.kind === 'event' ? 'Events' : 'Articles'} prompt chain above to generate this draft.</p>}
       {canGenerate && <button type="button" className="button button-dark" disabled={actionBlocked || !generationReady || dirty} onClick={() => generate()}>{busy === 'Generating draft…' ? busy : job ? 'Retry draft generation' : 'Generate draft now'}</button>}
       {!canGenerate && canRegenerate && <button type="button" className="button button-quiet" disabled={actionBlocked || !generationReady || dirty} onClick={() => generate(true)}>{busy === 'Generating draft…' ? busy : getCaptionOptions ? 'Generate caption options' : 'Generate another draft'}</button>}
       {getCaptionOptions && <p className="source-help">Generates a new draft with fresh image and caption choices.</p>}
-      <p className="source-help">Drafts are saved automatically after generation. Publishing requires your review and approval.</p>
     </div>}
     {conceptDraft && <SourceConceptDraftReview draft={conceptDraft} captions={captions} choices={conceptChoices} editable={!actionBlocked && permissions.edit} canPublish={!actionBlocked && permissions.publish} busy={busy} dirty={dirty} supportsMultiple={supportsMultiple} published={job?.status === 'published'} metadataEnabled={metadataEnabled} canClassify={!actionBlocked && permissions.edit && item.eligible} upgradeAvailable={choiceUpgrade.available} canAddChoices={!actionBlocked && choiceUpgrade.canUpgrade} captionChoiceUpgrade={job?.caption_choice_upgrade}
       onCaption={changeCaption} onToggleChoice={toggleConceptChoice} onClassify={classify} onAddChoices={addChoices} onSave={save} onPublish={publish} />}
@@ -174,12 +185,12 @@ export function SourceEditor({ item, chains, settings, setupRequired, supportsMu
     {!draft && job?.status !== 'published' && !job?.published_generation_id && !permissions.pending && <div className="source-draft-empty"><span aria-hidden="true">✳</span><p>Your saved meme draft will appear here.</p></div>}
     {error && <div className="source-action-error" role="alert">{error}</div>}
     {busy && <p className="source-operation" role="status"><span className="source-loading-dot" />{busy}</p>}
-    {sourceDeletionEnabled && <div className="source-lifecycle"><button className="text-link source-delete" type="button" disabled={actionBlocked || dirty || !item.can_delete} onClick={() => changeSource('delete')}>{busy === 'Deleting source…' ? busy : 'Delete source'}</button><p className="source-help">Removes this source from the queue. Saved drafts and published memes are kept. You can restore it from Deleted sources.</p></div>}
+    {sourceDeletionEnabled && <div className="source-lifecycle"><button className="text-link source-delete" type="button" disabled={actionBlocked || dirty || !item.can_delete} onClick={() => changeSource('delete')}>{busy === 'Deleting source…' ? busy : 'Delete source'}</button><p className="source-help">Removes this source from the queue. Saved drafts and published memes are kept. Choose Deleted under All sources to restore it.</p></div>}
   </section>;
 }
 
 export default function SourcesPanel({ csrf }: { csrf: string }) {
-  const [view, setView] = useState<SourceView>('drafts'), [kind, setKind] = useState('all');
+  const [view, setView] = useState<PanelView>('drafts'), [kind, setKind] = useState('all');
   const [offset, setOffset] = useState(0), [page, setPage] = useState<SourcePage>({ items: [], total: 0, offset: 0, limit: 20, chains: [] });
   const [selectedId, setSelectedId] = useState<string | null>(null), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [conceptSelections, setConceptSelections] = useState<Record<string, number[]>>({});
@@ -229,10 +240,12 @@ export default function SourcesPanel({ csrf }: { csrf: string }) {
   const conceptChains = page.concept_chains ?? emptyConceptChains;
   const queueReady = page.queue_capabilities?.version === 2;
   const sourceDeletionEnabled = queueReady && page.queue_capabilities?.source_deletion === true;
+  const activeTab = view === 'deleted' ? 'sources' : view;
+  const empty = emptyStates[view];
   const automationSetupRequired = page.automation_setup_required === true || page.concept_setup_required === true || !page.settings;
   function changed(success: string) { deferredRefresh.current = false; setActionError(''); setMessage(success); setRefresh(value => value + 1); }
   function failed(message: string) { setMessage(''); setActionError(message); setRefresh(value => value + 1); }
-  function changeView(next: SourceView) { setView(next); setOffset(0); setMessage(''); setActionError(''); }
+  function changeView(next: PanelView) { setView(next); setOffset(0); setMessage(''); setActionError(''); }
   async function saveSettings(input: SourceDraftSettingsInput) {
     reportBusy(true);
     try {
@@ -242,22 +255,35 @@ export default function SourcesPanel({ csrf }: { csrf: string }) {
   }
 
   return <div className="sources-panel">
-    <div className="page-heading"><div><span className="eyebrow">CAMPUS STORIES / SOMETHING TO SAY</span><h1>News <em>&amp; Events.</em></h1><p className="heading-sub">Drafts prepared ahead of time. Review each image and caption before publishing.</p></div><button type="button" className="button button-quiet" disabled={loading || busy} onClick={() => setRefresh(value => value + 1)}>{view === 'drafts' ? 'Refresh drafts' : 'Refresh sources'}</button></div>
-    <p className="source-ingestion-note">{queueReady ? 'Published news is queued automatically. Confirmed upcoming events enter automatic preparation within 14 days. You can also generate a draft for a later event yourself.' : 'New articles and events arrive automatically after scraping. The current queue rules remain active until the updated setup is enabled.'}</p>
+    <div className="page-heading">
+      <div><span className="eyebrow">CAMPUS STORIES / SOMETHING TO SAY</span><h1>News <em>&amp; Events.</em></h1></div>
+      <button type="button" className="button button-quiet" disabled={loading || busy} onClick={() => setRefresh(value => value + 1)}>{view === 'drafts' ? 'Refresh drafts' : 'Refresh sources'}</button>
+    </div>
+    {!queueReady && <p className="source-ingestion-note">New articles and events arrive automatically after scraping. The current queue rules remain active until the updated setup is enabled.</p>}
     {!loading && (page.queue_setup_required || !queueReady) && <p className="source-notice">The updated news queue, 14-day event window and source deletion still need to be enabled. Existing drafts remain available for review.</p>}
     {!setupRequired && !error && <SourceDraftSettings key={page.settings?.revision ?? 'setup'} settings={page.settings ?? null} chains={conceptChains} setupRequired={automationSetupRequired} disabled={loading || busy} onSave={saveSettings} />}
     {!automationSetupRequired && page.settings?.auto_enabled && runnerState?.status === 'running' && <p className="source-help" role="status">Preparing drafts using your current Admin login. You can keep working while they are saved.</p>}
     {!automationSetupRequired && page.settings?.auto_enabled && runnerState?.status === 'waiting' && runnerState.message && <p className="source-help" role="status">{runnerState.message}</p>}
     {!automationSetupRequired && page.settings?.auto_enabled && (runnerState?.status === 'error' || runnerState?.status === 'signed_out') && <p className="source-notice" role="status">{runnerState.message}</p>}
-    <div className="source-tabs" aria-label="News and events views">{(['drafts', 'queue', 'sources', 'history', ...(sourceDeletionEnabled ? ['deleted' as const] : [])] as const).map(tab => <button className={view === tab ? 'active' : ''} aria-pressed={view === tab} disabled={busy} type="button" key={tab} onClick={() => changeView(tab)}>{tab === 'queue' ? 'Needs a draft' : tab === 'drafts' ? 'Drafts to review' : tab === 'sources' ? 'All sources' : tab === 'deleted' ? 'Deleted sources' : 'History'}</button>)}</div>
-    <div className="source-toolbar"><label>Source type<select value={kind} disabled={loading || busy} onChange={event => { setKind(event.target.value); setOffset(0); }}><option value="all">All sources</option><option value="event">Events</option><option value="article">News</option></select></label><span className="source-result-count">{page.total} {view === 'drafts' ? 'drafts' : 'sources'}</span></div>
+    <div className="source-tabs" aria-label="News and events views">
+      {sourceTabs.map(tab => <button className={activeTab === tab.view ? 'active' : ''} aria-pressed={activeTab === tab.view} disabled={busy} type="button" key={tab.view} onClick={() => changeView(tab.view)}>{tab.label}</button>)}
+    </div>
+    <div className="source-toolbar">
+      <label>Source type<select value={kind} disabled={loading || busy} onChange={event => { setKind(event.target.value); setOffset(0); }}><option value="all">All sources</option><option value="event">Events</option><option value="article">News</option></select></label>
+      {activeTab === 'sources' && (sourceDeletionEnabled || view === 'deleted') && <label>Source status
+        <select value={view} disabled={loading || busy} onChange={event => changeView(event.target.value === 'deleted' ? 'deleted' : 'sources')}>
+          <option value="sources">Active</option><option value="deleted" disabled={!sourceDeletionEnabled}>Deleted</option>
+        </select>
+      </label>}
+      <span className="source-result-count">{page.total} {view === 'drafts' ? 'drafts' : 'sources'}</span>
+    </div>
     {message && <p className="source-success" role="status">{message}</p>}
     {actionError && <p className="source-action-error" role="alert">{actionError}</p>}
     {loading && !!page.items.length && <p className="source-help" role="status">Refreshing drafts…</p>}
     {setupRequired ? <div className="panel source-setup" role="alert"><h2>News &amp; Events is awaiting setup</h2><p>{error}</p><p>Sources and draft review will appear here when this feature is available.</p><button type="button" className="button button-quiet" disabled={loading} onClick={() => setRefresh(value => value + 1)}>Check again</button></div>
       : error ? <div className="panel source-setup" role="alert"><h2>Drafts could not be loaded</h2><p>{error}</p><button type="button" className="button button-quiet" onClick={() => setRefresh(value => value + 1)}>Retry loading drafts</button></div>
       : loading && !page.items.length ? <div className="panel source-loading" role="status"><span className="source-loading-dot" />Loading {view === 'drafts' ? 'drafts' : 'sources'}…</div>
-      : !visible.length ? <div className="panel source-empty"><span aria-hidden="true">▤</span><h2>{view === 'drafts' ? 'No drafts waiting for review' : view === 'deleted' ? 'No deleted sources' : view === 'history' ? 'Your meme history starts here' : view === 'sources' ? 'No sources gathered yet' : 'No sources need a draft'}</h2><p>{view === 'drafts' ? 'Saved drafts will appear here as sources are processed. Choose the Events and Articles prompt chains above to enable automatic preparation.' : view === 'deleted' ? 'Deleted sources will appear here so you can restore them.' : view === 'history' ? 'Published memes and previous generation jobs appear here.' : view === 'sources' ? 'Gathered news and events appear here, including sources outside the automatic window.' : 'Published news and upcoming events are queued automatically. You can generate a draft yourself for any available source shown here.'}</p>{view === 'drafts' && <button type="button" className="button button-dark" onClick={() => changeView('queue')}>View sources that need a draft</button>}</div>
+      : !visible.length ? <div className="panel source-empty"><span aria-hidden="true">▤</span><h2>{empty.title}</h2><p>{empty.description}</p>{view === 'drafts' && <button type="button" className="button button-dark" onClick={() => changeView('sources')}>Browse all sources</button>}</div>
       : <div className="source-workspace" aria-busy={loading}><div className="source-list" aria-label="Gathered sources">{visible.map(item => <button type="button" key={rowKey(item)} className={`panel source-card${selected && rowKey(selected) === rowKey(item) ? ' selected' : ''}`} disabled={busy || loading} aria-pressed={!!selected && rowKey(selected) === rowKey(item)} onClick={() => { setSelectedId(rowKey(item)); setMessage(''); setActionError(''); }}><div className="source-card-top"><span className={`source-status source-status-${sourceStatus(item)}`}>{statusLabel(sourceStatus(item))}</span><span aria-hidden="true">↗</span></div><h2>{item.title}</h2><SourcePreview item={item} compact /><p className="source-excerpt">{item.body.slice(0, 170)}{item.body.length > 170 ? '…' : ''}</p></button>)}</div>{selected && <SourceEditor key={`${rowKey(selected)}:${selected.latest_job?.draft?.revision ?? ''}:${selected.revision}`} item={selected} chains={[...conceptChains, ...page.chains]} settings={page.settings ?? null} setupRequired={automationSetupRequired} supportsMultiple={page.multi_publish_setup_required !== true} captionOptionsPerImage={page.caption_options_per_image ?? 1} metadataEnabled={page.caption_metadata === true} captionChoiceUpgrades={page.caption_choice_upgrades === true} sourceDeletionEnabled={sourceDeletionEnabled} deleted={view === 'deleted'} initialConceptChoices={selectionKey ? conceptSelections[selectionKey] : undefined} onConceptChoicesChange={choices => { if (selectionKey) setConceptSelections(current => ({ ...current, [selectionKey]: choices })); }} csrf={csrf} history={view === 'history'} refreshing={loading} onChanged={changed} onFailure={failed} onBusy={reportBusy} onDirty={reportDirty} />}</div>}
     {!setupRequired && !error && !loading && <div className="source-pagination"><span>{page.total ? offset + 1 : 0}–{Math.min(offset + page.items.length, page.total)} of {page.total}</span><div><button type="button" className="button button-quiet" disabled={busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - page.limit))}>Previous page</button><button type="button" className="button button-quiet" disabled={busy || offset + page.limit >= page.total} onClick={() => setOffset(value => value + page.limit)}>Next page</button></div></div>}
   </div>;

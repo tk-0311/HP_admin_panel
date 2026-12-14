@@ -10,16 +10,69 @@ function request(path: string, method = 'GET', body?: unknown) {
   return new Request(`https://admin.example/api/source-memes${path}`, { method,
     ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }) });
 }
-function fixture(results: Record<string, unknown> = {}) {
+function fixture(results: Record<string, unknown> = {}, errors: Record<string, string> = {}) {
   const calls: { name: string; args: any }[] = [];
   const client = createClient('https://fixture.supabase.co', 'fixture-key', { auth: { persistSession: false }, global: { fetch: async (url, init) => {
     const name = new URL(String(url)).pathname.split('/').at(-1)!;
     calls.push({ name, args: JSON.parse(String(init?.body ?? '{}')) });
+    if (name in errors) return Response.json({ code: errors[name], message: 'Internal detail' }, { status: 400 });
     if (['admin_get_source_queue_capabilities', 'admin_get_source_concept_publications', 'admin_get_source_draft_capabilities'].includes(name) && !(name in results)) return Response.json({ code: 'PGRST202' }, { status: 404 });
     return Response.json(results[name] ?? null);
   } } });
   return { client, calls };
 }
+
+const detailedChain = {
+  id: id(1), name: 'News', description: 'Write a caption', revision: 4, created_by: id(9), steps: [
+    { id: id(2), position: 0, title: 'Find the angle', prompt: '{{input}}\nKeep {{input}} grounded.', model: 'gemini-flash',
+      enabled: true, include_image: false, output_type: 'text', model_id: id(8) },
+    { id: id(3), position: 2, title: 'Write captions', prompt: '{{previous}} from {{step:1}} with {{ style }}', model: 'gemini-flash-lite',
+      enabled: true, include_image: false, output_type: 'text', model_id: id(7) },
+  ],
+};
+
+test('chain detail reads the selected saved configuration and reports actual template inputs', async () => {
+  const f = fixture({ admin_get_source_concept_chain: detailedChain, prompt_studio_is_superadmin: true });
+  const response = await sourceMemesResponse(request(`/chains/${id(1)}`), f.client);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), {
+    id: id(1), name: 'News', description: 'Write a caption', revision: 4, canEditInStudio: true,
+    steps: detailedChain.steps.map(({ id, position, title, prompt, model }, index) => ({
+      id, position, title, prompt, model, variables: index === 0 ? ['{{input}}'] : ['{{previous}}', '{{step:1}}'],
+    })),
+  });
+  assert.deepEqual(f.calls, [
+    { name: 'admin_get_source_concept_chain', args: { p_chain_id: id(1) } },
+    { name: 'prompt_studio_is_superadmin', args: {} },
+  ]);
+});
+
+test('Admin viewing remains available without Studio edit access or a working edit permission lookup', async () => {
+  for (const permissions of [fixture({ admin_get_source_concept_chain: detailedChain, prompt_studio_is_superadmin: false }),
+    fixture({ admin_get_source_concept_chain: detailedChain }, { prompt_studio_is_superadmin: 'PGRST202' })]) {
+    const response = await sourceMemesResponse(request(`/chains/${id(1)}`), permissions.client);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).canEditInStudio, false);
+  }
+});
+
+test('chain detail preserves read-only access checks and rejects a mismatched response', async () => {
+  const denied = fixture({}, { admin_get_source_concept_chain: '42501' });
+  const forbidden = await sourceMemesResponse(request(`/chains/${id(1)}`), denied.client);
+  assert.equal(forbidden.status, 403);
+  assert.doesNotMatch(JSON.stringify(await forbidden.json()), /Internal detail/);
+  assert.equal(denied.calls.length, 1);
+
+  const mismatched = fixture({ admin_get_source_concept_chain: detailedChain });
+  assert.equal((await sourceMemesResponse(request(`/chains/${id(4)}`), mismatched.client)).status, 502);
+  assert.equal(mismatched.calls.length, 1);
+
+  const invalid = fixture();
+  assert.equal((await sourceMemesResponse(request('/chains/not-an-id'), invalid.client)).status, 400);
+  assert.equal((await sourceMemesResponse(request(`/chains/${id(1)}`, 'PUT'), invalid.client)).status, 405);
+  assert.deepEqual(invalid.calls, []);
+});
 
 test('source pages load saved per-kind settings and actual paired drafts with versioned image previews', async () => {
   const f = fixture({ admin_list_source_concept_drafts: { items: [{ id: id(4), latest_job: {

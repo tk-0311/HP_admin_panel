@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {mediaPayload,isAdmin} from '../lib/validation';
 import {buildImageCaptionPrompt,imageFileError,matchesImageSignature,parseCaptionOptions,parseHumorStyle} from '../lib/caption-generation';
 import {buildCaptionStagePrompt,parseCaptionPromptChain} from '../lib/prompt-chain';
-import {modelPayload,selectModel,type ModelCatalog} from '../lib/ai-models';
+import {modelPayload} from '../lib/ai-models';
 import {trustedAdminOrigin} from '../lib/auth-origin';
 import {verifyServiceRequest} from '../lib/service-signature';
 
@@ -27,14 +27,9 @@ test('OAuth request origins trust only the stable host and this Vercel deploymen
  }
 });
 
-test('model validation and selection only allow registered provider models',()=>{
+test('model registration requires a supported provider and valid identifier',()=>{
  assert.deepEqual(modelPayload({name:' Flash ',model_id:' gemini-flash '}),{name:'Flash',model_id:'gemini-flash',provider:'gemini',api_base_url:null});
  for(const value of [null,[],{}, {name:'Name',model_id:'https://example.com'}, {name:'Name',model_id:'gemini-flash',provider:'unknown'}, {name:'x'.repeat(81),model_id:'gemini-flash'}]) assert.throws(()=>modelPayload(value));
- const catalog:ModelCatalog={models:[{id:'first',name:'First',model_id:'gemini-first',provider:'gemini'},{id:'second',name:'Second',model_id:'gemini-second',provider:'gemini'}],defaults:{admin_panel:'first',humor_project:'second'}};
- assert.equal(selectModel(catalog,'admin_panel',null)?.model_id,'gemini-first');
- assert.equal(selectModel(catalog,'humor_project','')?.model_id,'gemini-second');
- assert.equal(selectModel(catalog,'admin_panel','second')?.model_id,'gemini-second');
- for(const value of ['deleted','gemini-first',42,{}]) assert.equal(selectModel(catalog,'admin_panel',value),undefined);
 });
 
 test('caption chains use the canonical Studio format and interpolate earlier outputs',()=>{
@@ -69,7 +64,8 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
  const model_id='22222222-2222-4222-8222-222222222222';
  let extraModelId='33333333-3333-4333-8333-333333333333';
  let models:any[]=[{id:model_id,name:'Primary',model_id:'gemini-primary',provider:'gemini'}];
- const modelDefaults:Record<string,string>={admin_panel:model_id,humor_project:model_id};
+ let changeModelBeforeKeyWrite=false;
+ let legacyDefaultRequests=0;
  let media:any[]=[{id,title:'First caption',creatorId:id,type:'dry',model:'Gemini',prompt:'A longer situation',createdAt:new Date().toISOString(),likes:0,dislikes:0,rating:0,status:'Published',creator:'Admin'}];
  let promptSaves=0;let requestPageCalls=0;let requestPageArgs:any=null;let requestPageErrorCode:string|null=null;let telemetryEvents:any[]=[];
  let mockImageRelinkCalls=0;let mockImageRelinkError:string|null=null;let mockImageRelinkRows:unknown=24;
@@ -123,11 +119,16 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
     else {extraModelId=body.id;const model={...body,has_api_key:!!body.encrypted_api_key};models.push(model);res.statusCode=201;data=model;}
    }else if(req.method==='PATCH'){
     const target=path.searchParams.get('id')?.replace(/^eq\./,'');
-    models=models.map(model=>model.id===target?{...model,...body,has_api_key:!!body.encrypted_api_key}:model);
-    data=models.filter(model=>model.id===target).map(model=>({id:model.id}));
+    if(changeModelBeforeKeyWrite) models=models.map(model=>model.id===target?{...model,model_id:'gemini-changed'}:model);
+    const matches=(model:any)=>model.id===target && ['provider','model_id','api_base_url'].every(field=>{
+     const filter=path.searchParams.get(field);
+     return !filter || filter===(model[field]==null?'is.null':`eq.${model[field]}`);
+    });
+    data=models.filter(matches).map(model=>({id:model.id}));
+    models=models.map(model=>matches(model)?{...model,...body,has_api_key:!!body.encrypted_api_key}:model);
    }else if(req.method==='DELETE'){
     const target=path.searchParams.get('id')?.replace(/^eq\./,'');
-    if(Object.values(modelDefaults).includes(target || '') || promptChains.some(chain=>chain.steps.some((step:any)=>step.model_id===target))){res.statusCode=409;data={code:'23503',message:'default in use'};}
+    if(promptChains.some(chain=>chain.steps.some((step:any)=>step.model_id===target))){res.statusCode=409;data={code:'23503',message:'step uses model'};}
     else {data=models.filter(model=>model.id===target).map(model=>({id:model.id}));models=models.filter(model=>model.id!==target);}
    }else if(path.searchParams.has('id')){
     const target=path.searchParams.get('id')?.replace(/^eq\./,'');const found=models.find(model=>model.id===target);
@@ -135,10 +136,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
    }else data=models;
   }
   else if(path.pathname==='/rest/v1/ai_model_defaults'){
-   if(req.method==='POST'){
-    if(!models.some(model=>model.id===body.model_id)){res.statusCode=409;data={code:'23503',message:'missing model'};}
-    else {modelDefaults[body.surface]=body.model_id;data=null;}
-   }else data=Object.entries(modelDefaults).map(([surface,model_id])=>({surface,model_id}));
+   legacyDefaultRequests++;res.statusCode=500;data={message:'Unexpected call to retired defaults table'};
   }
   else if(path.pathname==='/rest/v1/rpc/get_admin_dashboard')data={users:[{id,name:'Admin',email:'admin@example.com',role:'admin',joined_at:'2026-10-01'},{id:selectedCreatorId,name:'Selected creator',email:'creator@example.com',role:'user',joined_at:'2026-10-01'}],media,ratings:[],analytics:{daily_counts:[],formats:{dry:1},media_count:media.length}};
   else if(['/rest/v1/rpc/get_admin_operations_metrics_v2','/rest/v1/rpc/get_admin_operations_request_page_v2'].includes(path.pathname)){res.statusCode=404;data={code:'PGRST202',message:'Function not found'};}
@@ -583,7 +581,7 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,200);
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'DELETE',headers:mutationHeaders})).status,404);
   assert.equal((await request('/api/whitelisted-emails/'+emailEntry.id,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({email:'missing@example.edu'})})).status,404);assert.equal(emailMutations,3);
-  const catalog=await (await request('/api/models')).json();assert.equal(catalog.models[0].model_id,'gemini-primary');assert.equal(catalog.defaults.admin_panel,model_id);
+  const catalog=await (await request('/api/models')).json();assert.equal(catalog.models[0].model_id,'gemini-primary');assert.equal(catalog.defaults,undefined);assert.deepEqual(catalog.usage[model_id],['Humor Project · Humor default','Admin Panel · Admin default']);
   const modelBody=JSON.stringify({name:'Alternate',model_id:'gemini-alternate'});
   assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:noCsrfHeaders})).status,403);
   assert.equal((await request('/api/models',{method:'POST',body:modelBody,headers:{...mutationHeaders,origin:'https://attacker.example'}})).status,403);
@@ -600,6 +598,13 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   assert.doesNotMatch(publicCatalog,/test-new-provider-key|encrypted_api_key/);
   assert.equal((await request('/api/models/'+extraModelId,{method:'PUT',headers:mutationHeaders,body:JSON.stringify({api_key:''})})).status,200);
   assert.equal(models.find(model=>model.id===extraModelId).encrypted_api_key,null);
+  changeModelBeforeKeyWrite=true;
+  const staleKeyUpdate=await request('/api/models/'+extraModelId,{method:'PUT',headers:mutationHeaders,body:keyBody});
+  changeModelBeforeKeyWrite=false;
+  assert.equal(staleKeyUpdate.status,409);assert.match((await staleKeyUpdate.json()).error,/model changed/);
+  const changedModel=models.find(model=>model.id===extraModelId);
+  assert.equal(changedModel.encrypted_api_key,null);
+  changedModel.model_id='gemini-alternate';
   const openaiResponse=await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'OpenAI test',provider:'openai',model_id:'test-vision-model',api_key:'test-openai-key'})});
   assert.equal(openaiResponse.status,201);const openaiBody=await openaiResponse.json();
   assert.equal(openaiBody.model.provider,'openai');assert.equal(openaiBody.model.has_api_key,true);assert.equal(openaiBody.model.encrypted_api_key,undefined);assert.equal(openaiBody.model.api_key,undefined);
@@ -608,15 +613,13 @@ test('production routes: PKCE cookies, role checks, CSRF, CRUD and logout',async
   extraModelId=models.find(model=>model.model_id==='gemini-alternate').id;
   assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://127.0.0.1/v1',api_key:'test-key'})})).status,400);
   assert.equal((await request('/api/models',{method:'POST',headers:mutationHeaders,body:JSON.stringify({name:'Custom',provider:'openai_compatible',model_id:'vision-model',api_base_url:'https://api.example.org/v1'})})).status,400);
-  assert.equal((await request('/api/models/'+model_id,{method:'DELETE',headers:mutationHeaders})).status,409);
-  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'invalid',model_id:extraModelId})})).status,400);
-  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:id})})).status,409);
-  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:extraModelId})})).status,200);
-  const updatedCatalog=await (await request('/api/models')).json();assert.equal(updatedCatalog.defaults.humor_project,extraModelId);assert.equal(updatedCatalog.defaults.admin_panel,model_id);
-  assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,409);
-  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:model_id})})).status,200);
+  const inUseModel=await request('/api/models/'+model_id,{method:'DELETE',headers:mutationHeaders});
+  assert.equal(inUseModel.status,409);
+  assert.match((await inUseModel.json()).error,/referenced by a saved prompt chain/);
+  assert.equal((await request('/api/models/defaults',{method:'PUT',headers:mutationHeaders,body:JSON.stringify({surface:'humor_project',model_id:extraModelId})})).status,404);
   assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,200);
   assert.equal((await request('/api/models/'+extraModelId,{method:'DELETE',headers:mutationHeaders})).status,404);
+  assert.equal(legacyDefaultRequests,0);
   const invalidChain={surface:'admin_panel',steps:[{title:'Disabled',prompt:'Do not run.',enabled:false}]};
   assert.equal((await request('/api/prompt-chains',{method:'PUT',headers:mutationHeaders,body:JSON.stringify(invalidChain)})).status,400);assert.equal(promptSaves,0);
   const combinedChain={surface:'admin_panel',executionMode:'combined',steps:[{title:'Single request',prompt:'Generate captions.',enabled:true}]};

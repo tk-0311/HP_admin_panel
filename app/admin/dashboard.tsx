@@ -12,10 +12,12 @@ import SourceDraftAutoRunner from './SourceDraftAutoRunner';
 import GenerationKeywordsEditor from './GenerationKeywordsEditor';
 import AdminSidebarNav from './AdminSidebarNav';
 import OperationsPanel from './OperationsPanel';
+import CommunityInsightsPanel from './CommunityInsightsPanel';
 import ModerationPanel from './ModerationPanel';
 import './ModerationPanel.css';
 import './OperationsPanel.css';
-import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, KEYWORDS_PATH, SOURCES_PATH, COMMENTS_PATH, REPORTS_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
+import './CommunityInsightsPanel.css';
+import { ADMIN_VIEW_LABELS, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH, SIGNUP_DOMAINS_PATH, WHITELISTED_EMAILS_PATH, IMAGES_PATH, KEYWORDS_PATH, SOURCES_PATH, COMMENTS_PATH, REPORTS_PATH, COMMUNITY_INSIGHTS_PATH, adminDestination, adminLoginPath, adminView, type AdminView } from '../../lib/admin-navigation';
 type Row=Record<string,any>;
 const labels=ADMIN_VIEW_LABELS;
 const initials=(name:string)=>String(name || '?').split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase();
@@ -25,15 +27,16 @@ function CaptionPhoto({src,alt}:{src:string;alt:string}){const [failedSource,set
 function Art({item,small,children}:{item:Row;small?:boolean;children?:ReactNode}){return <div className={(small?'art-thumb':'media-art')+(item.imageUrl?' photo-art':'')+' motif-'+String(item.motif || 'shape').replace(/[^a-z0-9-]/gi,'')} style={{'--c1':item.colors?.[0] || '#c7d5c9','--c2':item.colors?.[1] || '#e4b08d','--c3':item.colors?.[2] || '#6d8190'} as CSSProperties}>{item.imageUrl&&<CaptionPhoto src={item.imageUrl} alt={`Photo for ${item.title}`}/>} {children}</div>;}
 export default function Dashboard({initialView,initialGenerationId}:{initialView?:AdminView;initialGenerationId?:string|null}={}){
  const promptStudioNotice=useRef<HTMLDialogElement>(null);
- const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[ratings,setRatings]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[editing,setEditing]=useState<Row|null>(null),[keywordEditing,setKeywordEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
- const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[ratingsSearch,setRatingsSearch]=useState(''),[status,setStatus]=useState('All');
+ const [view,setView]=useState<AdminView|''>(initialView ?? ''),[profile,setProfile]=useState<Row|null>(null),[csrf,setCsrf]=useState(''),[media,setMedia]=useState<Row[]>([]),[users,setUsers]=useState<Row[]>([]),[analytics,setAnalytics]=useState<Row>({}),[editing,setEditing]=useState<Row|null>(null),[keywordEditing,setKeywordEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[message,setMessage]=useState(''),[formError,setFormError]=useState('');
+ const [mediaSearch,setMediaSearch]=useState(''),[peopleSearch,setPeopleSearch]=useState(''),[status,setStatus]=useState('All');
  async function api(path:string,options:RequestInit={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});const body=await response.json();if(!response.ok){if(response.status===401 || response.status===403) window.location.assign(adminLoginPath(adminDestination(`${location.pathname}${location.hash}`),'forbidden'));throw new Error(body.error || 'Request failed.');}return body;}
- async function refresh(){const data=await api('/api/dashboard');setMedia(data.media);setUsers(data.users);setRatings(data.ratings);setAnalytics(data.analytics);}
+ async function refresh(){const data=await api('/api/dashboard');setMedia(data.media);setUsers(data.users);setAnalytics(data.analytics);}
  function notifyBeforePromptStudio(event:MouseEvent<HTMLAnchorElement>){event.preventDefault();promptStudioNotice.current?.showModal();}
  useEffect(()=>{
   const sync=()=>{
    if(['/admin','/admin/'].includes(location.pathname) && location.hash==='#prompts') {window.history.replaceState(null,'',`${location.pathname}#overview`);promptStudioNotice.current?.showModal();}
    const next=adminView(location.pathname,location.hash);
+   if(next==='signals' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(COMMUNITY_INSIGHTS_PATH);return false;}
    if(next==='comments' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(COMMENTS_PATH);return false;}
    if(next==='reports' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(REPORTS_PATH);return false;}
    if(next==='images' && ['/admin','/admin/'].includes(location.pathname)) {window.location.replace(IMAGES_PATH);return false;}
@@ -56,7 +59,7 @@ export default function Dashboard({initialView,initialGenerationId}:{initialView
  async function remove(item:Row){if(!confirm(`Delete “${item.title}”? This cannot be undone.`))return;try{await api('/api/media/'+item.id,{method:'DELETE'});await refresh();setMessage('Generation deleted.');}catch(e){setMessage((e as Error).message);}}
  const matches=(row:Row,fields:string[],query:string)=>fields.some(k=>String(row[k] || '').toLowerCase().includes(query.toLowerCase().trim()));
  const filteredMedia=media.filter(m=>(status==='All' || m.status===status)&&matches(m,['title','creator','prompt','model'],mediaSearch));
- const filteredUsers=users.filter(u=>matches(u,['name','email','plan'],peopleSearch));const filteredRatings=ratings.filter(r=>matches(r,['user','media','value'],ratingsSearch));
+ const filteredUsers=users.filter(u=>matches(u,['name','email','plan'],peopleSearch));
  const daily:Row[]=analytics.dailyCounts || [];const max=Math.max(1,...daily.map(d=>Number(d.count)||0));const chartPoints=daily.map((d,i)=>`${daily.length===1?350:i/(daily.length-1)*700},${175-(Number(d.count)||0)/max*165}`).join(' ');
  const share=(style:string)=>{const formats=analytics.formats || {};const total=Number(analytics.mediaCount)||0;return total?Math.round((Number(formats[style])||0)/total*100):0;};
 
@@ -208,14 +211,7 @@ return <div className="app-shell">
         <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>PROFILE DATA IS READ-ONLY</span></footer>
       </section>
 
-      <section id="view-signals" className="view-panel" hidden={view !== 'signals'}>
-        <div className="page-heading compact-heading"><div><span className="eyebrow">THE COMMUNITY'S CREATIVE COMPASS</span><h1>Little signals, <em>big feelings.</em></h1><p className="heading-sub">Likes, dislikes, and ratings — the honest feedback that makes the work better.</p></div></div>
-        <div className="signal-summary"><article className="signal-card signal-love"><div className="signal-icon">♡</div><span>LOVE OUT IN THE WORLD</span><strong id="total-likes">{analytics.likes ?? '—'}</strong><small>Likes across all generations</small><div className="signal-strokes"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article><article className="signal-card"><div className="signal-icon">↘</div><span>GENTLE REDIRECTIONS</span><strong id="total-dislikes">{analytics.dislikes ?? '—'}</strong><small id="dislike-share">{Math.round(Number(analytics.dislikes || 0)/Math.max(1,Number(analytics.likes || 0)+Number(analytics.dislikes || 0))*100)}% of reactions</small><div className="signal-quiet">Every dislike is a chance to learn.</div></article><article className="signal-card"><div className="signal-icon">✳</div><span>THE COMMUNITY'S RATING</span><strong id="signal-rating">{analytics.averageRating ?? '—'}</strong><small id="signal-rating-count">{analytics.ratingsCount ?? '—'}</small><div className="rating-stars">★★★★★</div></article></div>
-        <div className="panel table-panel ratings-table-panel"><div className="table-heading"><div><span className="eyebrow">STRAIGHT FROM THE HEART</span><h2>Recent community signals</h2><p>Feedback records · read-only</p></div><div className="search-box table-search"><span>⌕</span><input id="ratings-search" value={ratingsSearch} onChange={e=>setRatingsSearch(e.target.value)} type="search" placeholder="Find a signal…" aria-label="Search signals" /></div></div>
-          <div className="table-scroll"><table><thead><tr><th>CREATOR</th><th>ON THIS CAPTION</th><th>SIGNAL</th><th>SCORE</th><th>WHEN</th></tr></thead><tbody id="rating-rows">{filteredRatings.map(r=><tr key={r.id}><td><div className="person-cell"><span className="person-avatar">{initials(r.user)}</span><span className="person-copy"><strong>{r.user}</strong><span>Community member</span></span></div></td><td>{r.media}</td><td><span className={"rating-signal "+(r.value===1?"like":"dislike")}>{r.value===1?"Like":"Dislike"}</span></td><td>{r.score ?? "—"}</td><td>{date(r.createdAt)}</td></tr>)}</tbody></table></div>
-        </div>
-        <footer className="page-foot"><span>HUMOR PROJECT <span>✳</span> 2026</span><span>LATEST 500 COMMUNITY SIGNALS · READ-ONLY</span></footer>
-      </section>
+      {view === 'signals' && <section id="view-signals" className="view-panel"><CommunityInsightsPanel /></section>}
 
       <section id="view-operations" className="view-panel" hidden={view !== 'operations'}>
         {view === 'operations' && <OperationsPanel api={api} />}

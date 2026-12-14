@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateSourceDraftConcepts, sourceDraftCaptionCount, type SourceConceptClaim, type SourceDraftGenerationDependencies } from '../lib/source-draft-generation';
 import type { SourceSuggestionCatalog } from '../lib/source-suggestion-catalog';
+import { ProviderError } from '../lib/ai-provider';
 import { HttpError } from '../lib/server';
 
 const id = (n: number) => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
@@ -16,7 +17,16 @@ const catalog: SourceSuggestionCatalog = { scanned: 2, total: 2, missingDescript
 const output = () => ({ version: 1, chain_id: job.chain_id, chain_revision: job.chain_revision, model: 'saved-model', recommended_template_id: id(10),
   options: [0, 1].map(n => ({ template_id: id(n + 10), lines: [`Evening study dilemma ${n}`], reasoning: `Image match ${n}.` })) });
 function fixture(result: Record<string, unknown> = output(), images = catalog) {
-  const client = {} as SupabaseClient, calls: Record<string, unknown>[] = [], checked: string[] = [];
+  const calls: Record<string, unknown>[] = [], checked: string[] = [], usageCalls: string[][] = [];
+  let usageResponse: { data: unknown; error: { code: string } | null } | undefined;
+  const client = { rpc: (name: string, { p_image_ids }: { p_image_ids: string[] }) => {
+    assert.equal(name, 'admin_source_image_recent_usage');
+    usageCalls.push(p_image_ids);
+    return { abortSignal: async (signal: AbortSignal) => {
+      assert.ok(signal instanceof AbortSignal);
+      return usageResponse ?? { data: p_image_ids.map((image_id, index) => ({ image_id, use_count: index * 5 })), error: null };
+    } };
+  } } as unknown as SupabaseClient;
   const deps: SourceDraftGenerationDependencies = {
     loadCapabilities: async () => ({ captionOptionsPerImage: 1, captionMetadata: false }),
     loadKeywords: async () => [],
@@ -24,19 +34,112 @@ function fixture(result: Record<string, unknown> = output(), images = catalog) {
     call: async (c, path, body) => { assert.equal(c, client); assert.equal(path, '/api/v1/source-concepts'); calls.push(body); return result; },
     revalidateImages: async (_client, candidates) => { checked.push(...candidates.map(candidate => candidate.image.id)); },
   };
-  return { calls, checked, deps, run: () => generateSourceDraftConcepts(client, id(99), job, deps) };
+  return { calls, checked, deps, usageCalls,
+    respondToUsage: (response: NonNullable<typeof usageResponse>) => { usageResponse = response; },
+    run: () => generateSourceDraftConcepts(client, id(99), job, deps) };
 }
 
 test('the selected chain output becomes durable image-caption pairs without running a second caption chain', async () => {
   const f = fixture(), result = await f.run();
   assert.equal(f.calls.length, 1); assert.equal(f.calls[0].chain_id, job.chain_id); assert.equal(f.calls[0].revision, 4);
   assert.equal(JSON.parse(String(f.calls[0].source_context)).event_status, 'CONFIRMED');
+  assert.equal(f.calls[0].image_selection, 'compatibility_first');
+  assert.deepEqual(f.usageCalls, [[id(10), id(11)]]);
+  assert.deepEqual(f.calls[0].templates, catalog.candidates.map((candidate, index) => ({
+    id: candidate.image.id, name: `Meme image ${candidate.image.id}`, description: candidate.description,
+    required_lines: 1, recent_use_count: index * 5,
+  })));
   assert.doesNotMatch(JSON.stringify(f.calls), /private-file|image_hash|base64/);
   assert.deepEqual(result, { model: 'saved-model', recommended_image_id: id(10), options: catalog.candidates.map((candidate, n) => ({
     image_id: candidate.image.id, image_path: candidate.image.name, image_updated_at: candidate.image.updatedAt,
     caption: `Evening study dilemma ${n}`, reason: `Image match ${n}.`,
   })) });
   assert.deepEqual(f.checked, [id(10), id(11)]);
+});
+
+test('fresh source generation removes overflowing templates after loading their reuse counts', async () => {
+  const candidates = Array.from({ length: 100 }, (_, index) => ({ ...catalog.candidates[0],
+    description: '\\"'.repeat(400), image: { ...catalog.candidates[0].image, id: id(index + 10) } }));
+  const f = fixture(output(), { ...catalog, scanned: 100, total: 100, candidates });
+  await f.run();
+
+  const { source_context, image_selection, templates } = f.calls[0];
+  assert.equal(f.usageCalls[0].length, 100);
+  assert.ok(JSON.stringify({ source_context, image_selection, templates }).length <= 30000);
+  assert.ok(Array.isArray(templates) && templates.length < candidates.length);
+  assert.deepEqual(templates.map(template => template.id), candidates.slice(0, templates.length).map(candidate => candidate.image.id));
+  assert.equal(templates.at(-1)?.recent_use_count, (templates.length - 1) * 5);
+});
+
+test('an older Studio request parser gets one retry with only its supported fields', async () => {
+  const legacyResult = output();
+  const f = fixture({ ...legacyResult, options: legacyResult.options.map(({ template_id, reasoning, lines }) => ({
+    template_id, reasoning, caption_options: [1, 2, 3].map(index => ({ caption: `${lines[0]} ${index}`, style: 'dry', keyword_ids: [] })),
+  })) });
+  f.deps.loadCapabilities = async () => ({ captionOptionsPerImage: 3, captionMetadata: true });
+  const call = f.deps.call;
+  let rejectedRequest: Record<string, unknown> | undefined;
+  let attempts = 0;
+  f.deps.call = async (client, path, body) => {
+    attempts++;
+    if (attempts === 1) {
+      rejectedRequest = body;
+      throw new ProviderError('Choose a saved source concept chain and provide source facts and 1–100 described templates.', 400);
+    }
+    return call(client, path, body);
+  };
+  const draft = await f.run();
+  assert.equal(attempts, 2);
+  assert.equal(rejectedRequest?.image_selection, 'compatibility_first');
+  assert.deepEqual(f.usageCalls, [[id(10), id(11)]]);
+  assert.deepEqual(f.calls, [{
+    chain_id: job.chain_id, revision: job.chain_revision, source_context: rejectedRequest?.source_context,
+    caption_options_per_image: 3, caption_metadata: true,
+    templates: catalog.candidates.map(candidate => ({
+      id: candidate.image.id, name: `Meme image ${candidate.image.id}`, description: candidate.description, required_lines: 1,
+    })),
+  }]);
+  assert.equal(draft.recommended_image_id, id(10));
+  assert.equal(draft.options.length, 6);
+  assert.deepEqual(f.checked, [id(10), id(11)]);
+});
+
+test('draft generation propagates other errors and never loops on a repeated older Studio rejection', async () => {
+  const requestError = 'Choose a saved source concept chain and provide source facts and 1–100 described templates.';
+  for (const [error, expectedCalls] of [
+    [new ProviderError(requestError, 400), 2],
+    [new ProviderError(requestError, 502), 1],
+    [new ProviderError('Provide source context as an article or event JSON object.', 400), 1],
+    [new ProviderError('No suitable saved image matched this source.', 422), 1],
+  ] as const) {
+    const f = fixture();
+    let calls = 0;
+    f.deps.call = async () => { calls++; throw error; };
+    await assert.rejects(f.run(), cause => cause === error);
+    assert.equal(calls, expectedCalls);
+    assert.deepEqual(f.checked, []);
+  }
+});
+
+test('only an unavailable usage reader falls back to zero counts', async () => {
+  const staged = fixture();
+  staged.respondToUsage({ data: null, error: { code: 'PGRST202' } });
+  await staged.run();
+  assert.deepEqual((staged.calls[0].templates as { recent_use_count: number }[]).map(template => template.recent_use_count), [0, 0]);
+
+  for (const [response, status] of [
+    [{ data: null, error: { code: '42501' } }, 403],
+    [{ data: null, error: { code: '57014' } }, 503],
+    [{ data: [{ image_id: id(10), use_count: 1 }, { image_id: id(99), use_count: 0 }], error: null }, 502],
+    [{ data: [{ image_id: id(10), use_count: 1 }, { image_id: id(11), use_count: -1 }], error: null }, 502],
+    [{ data: [{ image_id: id(10), use_count: 1 }, { image_id: id(10), use_count: 0 }], error: null }, 502],
+    [{ data: [{ image_id: id(10), use_count: 1 }], error: null }, 502],
+  ] as const) {
+    const f = fixture();
+    f.respondToUsage(response);
+    await assert.rejects(f.run(), error => error instanceof HttpError && error.status === status);
+    assert.equal(f.calls.length, 0);
+  }
 });
 
 test('missing described images stop before AI and changed image versions prevent draft finalization', async () => {

@@ -70,7 +70,8 @@ export default function SourceConceptDraftReview({ draft, captions, choices, edi
   const upgradeProcessing = captionChoiceUpgrade?.lease_active === true;
   const upgradeExhausted = captionChoiceUpgrade?.status === 'failed' && captionChoiceUpgrade.attempt_count >= 3 && !captionChoiceUpgrade.can_upgrade;
   return <div className="source-review source-concept-review">
-    <h3>Choose funny captions</h3><p className="source-help">{published ? 'This draft has been published.' : 'Check the captions you want to publish. Use Edit caption if you want to change the wording.'}</p>
+    <h3>Choose funny captions</h3>
+    {published && <p className="source-help">This draft has been published.</p>}
     {showUpgrade && <div className="source-caption-classification source-caption-choice-upgrade">
       <button type="button" className="button button-quiet" disabled={!editable || !canAddChoices || !metadataEnabled || dirty || !!busy || upgradeProcessing || captionChoiceUpgrade?.can_upgrade === false || !onAddChoices} onClick={onAddChoices}>{busy === 'Adding caption choices…' ? busy : 'Add caption choices'}</button>
       <p className="source-help" role={upgradeProcessing ? 'status' : undefined}>{upgradeProcessing ? 'Caption choices are being added. Your existing captions remain saved.'
@@ -87,7 +88,6 @@ export default function SourceConceptDraftReview({ draft, captions, choices, edi
         <div className="source-concept-option-heading"><h4>Image {imageIndex + 1}</h4>{group.image.image_id === draft.recommended_image_id && <span className="source-suggestion-recommended">Recommended image</span>}</div>
         <div className="source-suggestion-identity"><span>Image ID</span><code>{group.image.image_id}</code></div>
         <p className="source-suggestion-reason">{group.image.reason}</p>
-        <p className="source-help">Each checked caption becomes a meme with this image.</p>
         <div className="source-concept-caption-options">{group.options.map(({ option, index }, captionIndex) => <div className={`source-concept-caption-option${choices.includes(index) ? ' selected' : ''}`} key={index} data-option-index={index}>
           <div className="source-concept-option-heading source-concept-caption-heading"><label className="source-caption-choice"><input type="checkbox" name={`concept-choice-${draft.id}-${index}`} checked={choices.includes(index)} onChange={() => onToggleChoice(index)} /><span className="source-concept-caption-text">{captions[index] ?? option.caption}</span></label>{editable && !published && <button type="button" className="text-link source-caption-edit-toggle" aria-label={`Edit caption ${captionIndex + 1} for image ${imageIndex + 1}`} aria-expanded={editingCaptions.includes(index)} aria-controls={`concept-caption-editor-${draft.id}-${index}`} onClick={() => setEditingCaptions(current => toggleSourceConceptChoice(current, index))}>Edit caption</button>}{published && choices.includes(index) && <span className="source-suggestion-recommended">Published</span>}</div>
           {(captions[index] ?? option.caption) === option.caption && !!option.keywords?.length && <div className="source-caption-keywords" role="list" aria-label="Caption keywords">{option.keywords.filter(keyword => option.keyword_ids?.includes(keyword.id)).map(keyword => <span role="listitem" key={keyword.id}>{keyword.name}</span>)}</div>}

@@ -4,8 +4,7 @@ export const PROVIDERS = {
 } as const;
 export type AiProvider = keyof typeof PROVIDERS;
 export type AiModel = { id: string; name: string; model_id: string; provider: AiProvider; api_base_url?: string | null; has_api_key?: boolean };
-export type ModelSurface = 'admin_panel' | 'humor_project';
-export type ModelCatalog = { models: AiModel[]; defaults: Partial<Record<ModelSurface, string>>; usage?: Record<string, string[]> };
+export type ModelCatalog = { models: AiModel[]; usage?: Record<string, string[]> };
 
 export function publicModel(model: AiModel): AiModel {
   return { id: model.id, name: model.name, model_id: model.model_id, provider: model.provider,
@@ -44,10 +43,4 @@ export function modelPayload(value: unknown): { name: string; model_id: string; 
   if (provider === 'gemini' && !/^gemini-[a-zA-Z0-9.-]+$/.test(modelId)) throw new Error('Gemini model IDs must start with gemini-.');
   if (provider !== 'openai_compatible' && body.api_base_url) throw new Error('Custom API URLs are only supported for OpenAI-compatible providers.');
   return { name, model_id: modelId, provider: provider as AiProvider, api_base_url: provider === 'openai_compatible' ? compatibleBaseUrl(body.api_base_url) : null };
-}
-
-export function selectModel(catalog: ModelCatalog, surface: ModelSurface, requested: unknown): AiModel | undefined {
-  if (requested !== null && requested !== undefined && requested !== '' && typeof requested !== 'string') return undefined;
-  const id = requested || catalog.defaults[surface];
-  return catalog.models.find(model => model.id === id);
 }

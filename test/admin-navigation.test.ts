@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { COMMENTS_PATH, REPORTS_PATH, KEYWORDS_PATH, SOURCES_PATH, RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
+import { COMMENTS_PATH, REPORTS_PATH, COMMUNITY_INSIGHTS_PATH, KEYWORDS_PATH, SOURCES_PATH, RESPONSE_HISTORY_PATH, adminDestination, adminLoginPath, adminSignInPath, adminView } from '../lib/admin-navigation';
 
 test('the responses route resolves correctly on direct load and reload without a fragment', () => {
   const generationId = '11111111-1111-4111-8111-111111111111';
@@ -34,6 +34,14 @@ test('the responses route resolves correctly on direct load and reload without a
   assert.equal(adminView(RESPONSE_HISTORY_PATH, '#overview'), 'prompt-responses');
   assert.equal(adminView('/admin', '#prompt-responses'), 'prompt-responses');
   assert.equal(adminDestination('/admin#prompt-responses'), RESPONSE_HISTORY_PATH);
+});
+
+test('Community Insights has a direct route and preserves legacy sign-in destinations', () => {
+  assert.equal(adminView(COMMUNITY_INSIGHTS_PATH, ''), 'signals');
+  assert.equal(adminView(`${COMMUNITY_INSIGHTS_PATH}/`, '#overview'), 'signals');
+  assert.equal(adminDestination('/admin#signals'), COMMUNITY_INSIGHTS_PATH);
+  assert.equal(adminDestination(COMMUNITY_INSIGHTS_PATH), COMMUNITY_INSIGHTS_PATH);
+  assert.equal(new URL(adminLoginPath(COMMUNITY_INSIGHTS_PATH), 'https://admin.example').searchParams.get('next'), COMMUNITY_INSIGHTS_PATH);
 });
 
 test('other dashboard views still follow the URL, including browser back and forward', () => {

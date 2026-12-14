@@ -24,18 +24,20 @@ async function editor(item: SourceItem, extra: Record<string, unknown> = {}) {
     onChanged: noop, onFailure: noop, onBusy: noop, ...extra }));
 }
 
-test('workflow navigation replaces the status menu with server-backed draft views', async () => {
+test('workflow navigation offers Drafts to review, All sources, and History', async () => {
   const { default: SourcesPanel } = await import('../app/admin/SourcesPanel');
   const markup = renderToStaticMarkup(createElement(SourcesPanel, { csrf: 'fixture-csrf' }));
-  assert.match(markup, />Drafts to review<\/button>/); assert.match(markup, />Needs a draft<\/button>/); assert.match(markup, />History<\/button>/); assert.match(markup, />All sources<\/button>/);
+  assert.match(markup, />Drafts to review<\/button>/); assert.match(markup, />History<\/button>/); assert.match(markup, />All sources<\/button>/);
   assert.match(markup, /Source type<select/); assert.match(markup, />News<\/option>/); assert.match(markup, />Events<\/option>/);
-  assert.doesNotMatch(markup, /Status on this page|All statuses|Deleted sources<\/button>|Upcoming events use the next seven days/);
+  assert.doesNotMatch(markup, /Status on this page|All statuses|Needs a draft<\/button>|Deleted sources<\/button>|Upcoming events use the next seven days/);
   assert.doesNotMatch(markup, /Confirmed upcoming events enter automatic preparation within 14 days/);
 });
 
 test('manual drafting of a later confirmed event remains available while automatic preparation waits', async () => {
   const markup = await editor(source);
   assert.match(markup, /Automatic preparation starts when this event is within 14 days/);
+  assert.match(markup, /Uses Events chain/);
+  assert.doesNotMatch(markup, /The prompt chain chooses the images and captions|Drafts are saved automatically after generation/);
   assert.match(markup, /<button[^>]*>Generate draft now<\/button>/);
   assert.doesNotMatch(markup, /<button[^>]*disabled=""[^>]*>Generate draft now<\/button>/);
   const setup = await editor(source, { sourceDeletionEnabled: false });
@@ -74,7 +76,8 @@ test('source deletion is independent of historical draft ownership and preserves
   const markup = await editor({ ...source, latest_job: { ...failed, can_manage: false } }, { history: true });
   assert.match(markup, /<button[^>]*>Delete source<\/button>/);
   assert.doesNotMatch(markup, /<button[^>]*disabled=""[^>]*>Delete source<\/button>/);
-  assert.match(markup, /Saved drafts and published memes are kept/); assert.match(markup, /restore it from Deleted sources/);
+  assert.match(markup, /Saved drafts and published memes are kept/); assert.match(markup, /Choose Deleted under All sources to restore it/);
+  assert.match(markup, /Open All sources or Drafts to review/);
   assert.doesNotMatch(markup, /Skip this (?:draft|source)/);
   assert.match(await editor({ ...source, can_delete: false }), /<button[^>]*disabled=""[^>]*>Delete source<\/button>/);
   assert.match(await editor({ ...source, latest_job: { ...failed, caption_choice_upgrade: { status: 'processing', attempt_count: 1, lease_active: true, can_upgrade: false } } }), /<button[^>]*disabled=\"\"[^>]*>Delete source<\/button>/);

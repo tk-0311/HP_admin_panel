@@ -4,14 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { test } from 'node:test';
 import AdminSidebarNav from '../app/admin/AdminSidebarNav';
 import {
-  ADMIN_VIEW_LABELS, COMMENTS_PATH, REPORTS_PATH, IMAGES_PATH, KEYWORDS_PATH, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH,
+  ADMIN_VIEW_LABELS, COMMENTS_PATH, REPORTS_PATH, COMMUNITY_INSIGHTS_PATH, IMAGES_PATH, KEYWORDS_PATH, PROMPT_STUDIO_URL, RESPONSE_HISTORY_PATH,
   SIGNUP_DOMAINS_PATH, SOURCES_PATH, WHITELISTED_EMAILS_PATH, type AdminView,
 } from '../lib/admin-navigation';
 
 const destinationByView: Record<AdminView, string> = {
   overview: '/admin#overview', media: '/admin#media', comments: COMMENTS_PATH, reports: REPORTS_PATH, images: IMAGES_PATH, keywords: KEYWORDS_PATH,
   sources: SOURCES_PATH, 'prompt-responses': RESPONSE_HISTORY_PATH, models: '/admin#models',
-  people: '/admin#people', signals: '/admin#signals', operations: '/admin#operations',
+  people: '/admin#people', signals: COMMUNITY_INSIGHTS_PATH, operations: '/admin#operations',
   'signup-domains': SIGNUP_DOMAINS_PATH, 'whitelisted-emails': WHITELISTED_EMAILS_PATH,
 };
 function render(currentView: AdminView | '' = '', mediaCount = 43) {

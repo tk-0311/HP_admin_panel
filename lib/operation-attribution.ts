@@ -13,7 +13,7 @@ const text = (value: unknown) => typeof value === 'string' && value.trim() && va
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const personalActions = new Set(['vote.submit', 'comments.list', 'comments.create', 'comments.like', 'reports.create', 'feed.load', 'profile.save']);
-const adminResources = new Set(['comments', 'reports', 'source-memes', 'saved-images', 'images', 'keywords', 'keyword-memes', 'signup-domains', 'whitelisted-emails', 'signup-domain-policy', 'prompt-responses', 'caption-images', 'models', 'session', 'prompt-chains', 'dashboard', 'logout', 'media']);
+const adminResources = new Set(['community-insights', 'comments', 'reports', 'source-memes', 'saved-images', 'images', 'keywords', 'keyword-memes', 'signup-domains', 'whitelisted-emails', 'signup-domain-policy', 'prompt-responses', 'caption-images', 'models', 'session', 'prompt-chains', 'dashboard', 'logout', 'media']);
 const studioRequests: Record<string, string[]> = {
   'studio.assignments': ['GET', 'POST'], 'studio.chain': ['DELETE'], 'studio.chains': ['GET', 'POST'],
   'studio.draft': ['GET', 'PUT', 'DELETE'], 'studio.drafts': ['POST'], 'studio.media': ['GET'],

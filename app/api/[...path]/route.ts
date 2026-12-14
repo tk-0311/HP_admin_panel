@@ -1,4 +1,5 @@
 import { moderationAdminResponse } from '../../../lib/moderation-server';
+import { communityInsightsResponse } from '../../../lib/community-insights-server';
 import { randomUUID } from 'node:crypto';
 import { attributeOperationsHistory, attributeOperationsMetrics } from '../../../lib/operation-attribution';
 import { adminOperationName, noteAdminTelemetry, noteAdminTelemetryError, trackAdminRequest } from '../../../lib/admin-telemetry';
@@ -45,6 +46,7 @@ async function authenticatedHandle(request:Request,{client,profile,csrf}:Awaited
  try {
  const path=new URL(request.url).pathname, method=request.method;
  const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
+ if(path==='/api/community-insights') return communityInsightsResponse(request,client);
  if(path==='/api/comments' || path.startsWith('/api/comments/') || path==='/api/reports' || path.startsWith('/api/reports/')) {
   if(!['GET','POST'].includes(method)) throw new HttpError(405,'Method not allowed.');
   if(method!=='GET') await checkCsrf(request,csrf);
@@ -114,8 +116,7 @@ async function authenticatedHandle(request:Request,{client,profile,csrf}:Awaited
  if(imageMatch) return captionImageResponse(client,imageMatch[1]);
  if(path==='/api/models') {
   try {
-   const catalog=await loadModelCatalog(client);
-   const chains=await loadCaptionChains();
+   const [catalog,chains]=await Promise.all([loadModelCatalog(client),loadCaptionChains()]);
    const usage:Record<string,string[]>={};
    for(const chain of chains || []) for(const step of chain.steps || []) if(typeof step.model_id==='string') {
     (usage[step.model_id]??=[]).push(`${chain.surface==='humor_project'?'Humor Project':'Admin Panel'} · ${step.title}`);
@@ -242,7 +243,7 @@ async function authenticatedHandle(request:Request,{client,profile,csrf}:Awaited
   return json({[field]:data},method==='POST'?201:200);
  }
  const modelMatch=path.match(/^\/api\/models\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
- if((path==='/api/models' && method==='POST') || (path==='/api/models/defaults' && method==='PUT') || (modelMatch && method==='PUT')) {
+ if((path==='/api/models' && method==='POST') || (modelMatch && method==='PUT')) {
   const text=await request.text();
   if(Buffer.byteLength(text)>8192) return json({error:'Model configuration is too large.'},413);
   let body:Record<string,unknown>;
@@ -257,37 +258,32 @@ async function authenticatedHandle(request:Request,{client,profile,csrf}:Awaited
    if(!key && model.provider==='openai_compatible') throw new HttpError(400,'Enter an API key for this custom provider.');
    let encrypted:string|null=null;
    try { if(key) encrypted=encryptApiKey(key,model); } catch(error) { throw new HttpError(503,(error as Error).message); }
-   const {data:updated,error}=await client.from('ai_models').update({encrypted_api_key:encrypted}).eq('id',model.id).select('id');
+   // The encrypted key is bound to the provider, model ID, and endpoint read above.
+   const update=client.from('ai_models').update({encrypted_api_key:encrypted})
+    .eq('id',model.id).eq('provider',model.provider).eq('model_id',model.model_id);
+   const matchingEndpoint=model.api_base_url==null ? update.is('api_base_url',null) : update.eq('api_base_url',model.api_base_url);
+   const {data:updated,error}=await matchingEndpoint.select('id').maybeSingle();
    if(error) throw new HttpError(502,'Could not update this API key.');
-   if(!updated?.length) throw new HttpError(404,'Model not found.');
+   if(!updated) throw new HttpError(409,'This model changed or was deleted. Refresh the catalog and try again.');
    return json({ok:true});
   }
-  if(method==='POST') {
-   let payload;let key;
-   try { payload=modelPayload(body);key=apiKeyPayload(body.api_key); } catch(error) { return json({error:(error as Error).message},400); }
-   if(payload.provider==='openai_compatible' && !key) throw new HttpError(400,'Enter an API key for this custom provider.');
-   const id=randomUUID();let encrypted:string|null=null;
-   try { if(key) encrypted=encryptApiKey(key,{...payload,id}); } catch(error) { throw new HttpError(503,(error as Error).message); }
-   const {data,error}=await client.from('ai_models').insert({...payload,id,encrypted_api_key:encrypted}).select('id,name,model_id,provider,api_base_url,has_api_key').single();
-   if(error) {
-    if(error.code==='23505') throw new HttpError(409,'This model ID is already registered for this provider and API URL.');
-    console.error('[admin-models] Add failed:',error.code);
-    throw new HttpError(502,'Could not add the model. Please try again.');
-   }
-   return json({model:publicModel(data)},201);
-  }
-  if(!['admin_panel','humor_project'].includes(String(body.surface)) || typeof body.model_id!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.model_id)) return json({error:'Choose an app and a model from the library.'},400);
-  const {error}=await client.from('ai_model_defaults').upsert({surface:body.surface,model_id:body.model_id},{onConflict:'surface'});
+  let payload;let key;
+  try { payload=modelPayload(body);key=apiKeyPayload(body.api_key); } catch(error) { return json({error:(error as Error).message},400); }
+  if(payload.provider==='openai_compatible' && !key) throw new HttpError(400,'Enter an API key for this custom provider.');
+  const id=randomUUID();let encrypted:string|null=null;
+  try { if(key) encrypted=encryptApiKey(key,{...payload,id}); } catch(error) { throw new HttpError(503,(error as Error).message); }
+  const {data,error}=await client.from('ai_models').insert({...payload,id,encrypted_api_key:encrypted}).select('id,name,model_id,provider,api_base_url,has_api_key').single();
   if(error) {
-   if(error.code==='23503') throw new HttpError(409,'This model is no longer available. Refresh and choose another model.');
-   throw new HttpError(502,'Could not update the default model.');
+   if(error.code==='23505') throw new HttpError(409,'This model ID is already registered for this provider and API URL.');
+   console.error('[admin-models] Add failed:',error.code);
+   throw new HttpError(502,'Could not add the model. Please try again.');
   }
-  return json({ok:true});
+  return json({model:publicModel(data)},201);
  }
  if(modelMatch && method==='DELETE') {
   const {data,error}=await client.from('ai_models').delete().eq('id',modelMatch[1]).select('id');
   if(error) {
-   if(error.code==='23503') throw new HttpError(409,'Reassign prompt links and new-link defaults using this model before deleting it.');
+   if(error.code==='23503') throw new HttpError(409,'This model is referenced by a saved prompt chain or legacy configuration. Remove that reference before deleting it.');
    throw new HttpError(502,'Could not delete the model.');
   }
   return data?.length?json({id:modelMatch[1]}):json({error:'Model not found.'},404);
